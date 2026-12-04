@@ -61,6 +61,48 @@ function resolveStoreFile(filename: string): string {
 const STORE_PATH = resolveStoreFile('users.json');
 const UID_STORE_PATH = resolveStoreFile('uids.json');
 const ADMIN_STORE_PATH = resolveStoreFile('admin.json');
+const REFERRAL_LINKS_PATH = resolveStoreFile('referral-links.json');
+
+export interface ReferralLinksConfig {
+  pocket_option: string;
+  quotex: string;
+}
+
+const DEFAULT_REFERRAL_LINKS: ReferralLinksConfig = {
+  pocket_option: 'https://pocketoption.com/en/register',
+  quotex: 'https://qxbroker.com/en/sign-up',
+};
+
+function sanitizeHttpsUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function loadReferralLinksFromDisk(): ReferralLinksConfig {
+  try {
+    if (!fs.existsSync(REFERRAL_LINKS_PATH)) return { ...DEFAULT_REFERRAL_LINKS };
+    const raw = fs.readFileSync(REFERRAL_LINKS_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<ReferralLinksConfig>;
+    return {
+      pocket_option: sanitizeHttpsUrl(parsed?.pocket_option) || DEFAULT_REFERRAL_LINKS.pocket_option,
+      quotex: sanitizeHttpsUrl(parsed?.quotex) || DEFAULT_REFERRAL_LINKS.quotex,
+    };
+  } catch {
+    return { ...DEFAULT_REFERRAL_LINKS };
+  }
+}
+
+function saveReferralLinksToDisk(links: ReferralLinksConfig) {
+  atomicWriteJson(REFERRAL_LINKS_PATH, links);
+}
 
 function atomicWriteJson(targetPath: string, payload: unknown) {
   try {
@@ -274,6 +316,7 @@ export function createApiApp(): express.Express {
 
   const users = loadUsersFromDisk();
   const uidRecords = loadUidsFromDisk();
+  let referralLinks = loadReferralLinksFromDisk();
   let adminCreds = loadAdminCreds();
   const recentAttempts: UidAttemptRecord[] = [];
   const sessions = new Map<string, string>();
@@ -349,6 +392,10 @@ export function createApiApp(): express.Express {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'TAEMRY FLUX VIP Trading Bot', timestamp: new Date().toISOString() });
+  });
+
+  app.get('/api/referral-links', (_req, res) => {
+    res.json({ ok: true, links: referralLinks });
   });
 
   app.get('/api/market/quotes', async (_req, res) => {
@@ -497,7 +544,7 @@ export function createApiApp(): express.Express {
     const liveRegistry = buildRegistryMap(uidRecords);
     const result = verifyBrokerUid(broker, uid, liveRegistry);
 
-    if (result.broker && result.uid) {
+    if (result.broker && result.uid && !result.isSpecial) {
       const key = makeUidKey(result.broker, result.uid);
       const existingUidRec = uidRecords.get(key);
       if (existingUidRec) {
@@ -514,7 +561,7 @@ export function createApiApp(): express.Express {
         checkedAt: new Date().toISOString(),
       });
       if (recentAttempts.length > 30) recentAttempts.length = 30;
-    } else if ((broker === 'pocket_option' || broker === 'quotex') && typeof uid === 'string' && uid.trim()) {
+    } else if (!result.isSpecial && (broker === 'pocket_option' || broker === 'quotex') && typeof uid === 'string' && uid.trim()) {
       recentAttempts.unshift({
         broker,
         uid: uid.trim().toUpperCase(),
@@ -555,7 +602,9 @@ export function createApiApp(): express.Express {
     uidRecord.deposit = result.deposit ?? 0;
     uidRecord.uidVerified = true;
     users.set(cleanKey, uidRecord);
-    saveUsersToDisk(users);
+    if (!result.isSpecial) {
+      saveUsersToDisk(users);
+    }
 
     const token = signSessionToken(uidRecord);
     sessions.set(token, cleanKey);
@@ -565,6 +614,7 @@ export function createApiApp(): express.Express {
       token,
       referralAccepted: true,
       uidVerified: true,
+      ...(result.multiBroker ? { multiBroker: true } : {}),
       broker: uidRecord.broker,
       uid: uidRecord.uid,
       deposit: uidRecord.deposit,
@@ -652,6 +702,15 @@ export function createApiApp(): express.Express {
     }
 
     const envCreds = getEnvAdminCreds();
+    if (!envCreds && !adminCreds) {
+      res.status(403).json({
+        ok: false,
+        needsSetup: true,
+        message: 'Admin access is not configured yet. Please save your admin email and passcode first.',
+      });
+      return;
+    }
+
     let valid = false;
     if (envCreds) {
       valid =
@@ -743,6 +802,39 @@ export function createApiApp(): express.Express {
       b.updatedAt.localeCompare(a.updatedAt)
     );
     res.json({ ok: true, uids });
+  });
+
+  app.get('/api/admin/referral-links', adminAuthMiddleware, (_req, res) => {
+    res.json({ ok: true, links: referralLinks });
+  });
+
+  app.put('/api/admin/referral-links', adminAuthMiddleware, (req, res) => {
+    const { pocket_option, quotex } = req.body || {};
+    const nextPo = sanitizeHttpsUrl(pocket_option);
+    const nextQx = sanitizeHttpsUrl(quotex);
+    if (!nextPo || !nextQx) {
+      res.status(400).json({
+        ok: false,
+        message: 'Both Pocket Option and Quotex referral links must be valid https:// URLs.',
+      });
+      return;
+    }
+    referralLinks = { pocket_option: nextPo, quotex: nextQx };
+    saveReferralLinksToDisk(referralLinks);
+    res.json({ ok: true, links: referralLinks });
+  });
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ ok: false, message: 'API endpoint not found.' });
+  });
+
+  app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (req.path.startsWith('/api')) {
+      console.error('[TAEMRY FLUX] API error:', err);
+      res.status(500).json({ ok: false, message: 'Server error handling request. Please try again.' });
+      return;
+    }
+    next(err);
   });
 
   return app;

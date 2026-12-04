@@ -1,6 +1,21 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, ShieldCheck, CheckCircle2, Clock } from 'lucide-react';
+import { X, ShieldCheck, CheckCircle2, Clock, Copy, Check, ExternalLink } from 'lucide-react';
 import { type BrokerId } from '../lib/botEngine';
+
+const DEFAULT_REFERRAL_LINKS: Record<BrokerId, string> = {
+  pocket_option: 'https://pocketoption.com/en/register',
+  quotex: 'https://qxbroker.com/en/sign-up',
+};
+
+function toSafeHttpsUrl(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'https:' ? parsed.toString() : fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 interface VerifyAccessModalProps {
   isOpen: boolean;
@@ -8,7 +23,13 @@ interface VerifyAccessModalProps {
   verifiedUid: string | null;
   verifiedDeposit: number;
   defaultBroker: BrokerId;
-  onUidVerified: (payload: { token: string; broker: BrokerId; uid: string; deposit: number }) => void;
+  onUidVerified: (payload: {
+    token: string;
+    broker: BrokerId;
+    uid: string;
+    deposit: number;
+    multiBroker?: boolean;
+  }) => void;
 }
 
 export const VerifyAccessModal: React.FC<VerifyAccessModalProps> = ({
@@ -21,6 +42,8 @@ export const VerifyAccessModal: React.FC<VerifyAccessModalProps> = ({
 }) => {
   const [broker, setBroker] = useState<BrokerId>(defaultBroker);
   const [uid, setUid] = useState('');
+  const [referralLinks, setReferralLinks] = useState<Record<BrokerId, string>>(DEFAULT_REFERRAL_LINKS);
+  const [copiedBroker, setCopiedBroker] = useState<BrokerId | null>(null);
   const [referralAccepted, setReferralAccepted] = useState(false);
   const [pendingDeposit, setPendingDeposit] = useState<number | null>(null);
   const [statusMsg, setStatusMsg] = useState<{ text: string; ok: boolean } | null>(null);
@@ -28,8 +51,31 @@ export const VerifyAccessModal: React.FC<VerifyAccessModalProps> = ({
   const wasOpenRef = useRef(false);
 
   useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    fetch('/api/referral-links', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (active && data?.ok && data.links) {
+          setReferralLinks({
+            pocket_option: toSafeHttpsUrl(
+              data.links.pocket_option,
+              DEFAULT_REFERRAL_LINKS.pocket_option
+            ),
+            quotex: toSafeHttpsUrl(data.links.quotex, DEFAULT_REFERRAL_LINKS.quotex),
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
       setBroker(defaultBroker);
+      setCopiedBroker(null);
       setStatusMsg(null);
       if (verifiedUid) {
         setUid(verifiedUid);
@@ -44,6 +90,33 @@ export const VerifyAccessModal: React.FC<VerifyAccessModalProps> = ({
   }, [isOpen, defaultBroker, verifiedUid, verifiedDeposit]);
 
   if (!isOpen) return null;
+
+  const activeReferralUrl = referralLinks[broker];
+  const activeBrokerLabel = broker === 'quotex' ? 'Quotex' : 'Pocket Option';
+
+  const handleCopyLink = async () => {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(activeReferralUrl);
+      } else {
+        const tempInput = document.createElement('textarea');
+        tempInput.value = activeReferralUrl;
+        tempInput.setAttribute('readonly', '');
+        tempInput.style.position = 'fixed';
+        tempInput.style.opacity = '0';
+        document.body.appendChild(tempInput);
+        tempInput.select();
+        document.execCommand('copy');
+        document.body.removeChild(tempInput);
+      }
+      setCopiedBroker(broker);
+      window.setTimeout(() => {
+        setCopiedBroker((prev) => (prev === broker ? null : prev));
+      }, 2200);
+    } catch {
+      setCopiedBroker(null);
+    }
+  };
 
   const handleVerifyUid = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -77,6 +150,7 @@ export const VerifyAccessModal: React.FC<VerifyAccessModalProps> = ({
         broker: data.broker,
         uid: data.uid,
         deposit: data.deposit,
+        multiBroker: Boolean(data.multiBroker),
       });
       setStatusMsg({ text: data.message, ok: true });
     } catch {
@@ -96,7 +170,7 @@ export const VerifyAccessModal: React.FC<VerifyAccessModalProps> = ({
       aria-modal="true"
       aria-labelledby="verify-modal-title"
     >
-      <div className="w-full max-w-md rounded-xl border border-slate-700/80 bg-[#0b1628] p-6 shadow-2xl">
+      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-700/80 bg-[#0b1628] p-5 sm:p-6 shadow-2xl">
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-center gap-2.5">
             <ShieldCheck className="h-5 w-5 text-sky-400" aria-hidden="true" />
@@ -169,7 +243,10 @@ export const VerifyAccessModal: React.FC<VerifyAccessModalProps> = ({
             <select
               id="modal-broker"
               value={broker}
-              onChange={(e) => setBroker(e.target.value as BrokerId)}
+              onChange={(e) => {
+                setBroker(e.target.value as BrokerId);
+                setCopiedBroker(null);
+              }}
               className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2.5 text-sm text-white focus:border-sky-500 focus:outline-none"
             >
               <option value="pocket_option">Pocket Option</option>
@@ -177,16 +254,57 @@ export const VerifyAccessModal: React.FC<VerifyAccessModalProps> = ({
             </select>
           </div>
 
+          <div className="flex flex-col gap-2 rounded-lg border border-sky-500/30 bg-[#060d18]/90 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-sky-300">
+                {activeBrokerLabel} Referral Link
+              </div>
+              <a
+                href={activeReferralUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-0.5 inline-flex max-w-full items-center gap-1 truncate font-mono text-xs text-slate-300 underline decoration-slate-600 underline-offset-2 hover:text-white"
+              >
+                <span className="truncate">{activeReferralUrl}</span>
+                <ExternalLink className="h-3 w-3 shrink-0 text-sky-400" aria-hidden="true" />
+              </a>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCopyLink()}
+              className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold cursor-pointer ${
+                copiedBroker === broker
+                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                  : 'border-slate-700 bg-slate-800/80 text-slate-200 hover:border-sky-500/60 hover:text-white'
+              }`}
+            >
+              {copiedBroker === broker ? (
+                <>
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Copied!</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Copy Link</span>
+                </>
+              )}
+            </button>
+          </div>
+
           <div>
             <label htmlFor="modal-uid" className="block text-xs font-medium text-slate-300 mb-1">
-              UID Only
+              UID (8 or 9 Digits)
             </label>
             <input
               id="modal-uid"
               type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              maxLength={20}
               value={uid}
               onChange={(e) => setUid(e.target.value)}
-              placeholder="Enter your UID"
+              placeholder="Enter 8 or 9 digit UID"
               className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2.5 font-mono text-sm text-white focus:border-sky-500 focus:outline-none"
             />
           </div>

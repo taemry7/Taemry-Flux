@@ -54,26 +54,28 @@ export const TopBar: React.FC<TopBarProps> = ({
           </span>
         </button>
 
-        {/* Zone 2: Primary Desktop Navigation */}
-        <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-6">
-          {NAV_ITEMS.map((item) => {
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onSelectTab(item.id)}
-                className={`whitespace-nowrap shrink-0 border-b-2 py-1.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-sky-400 ${
-                  isActive
-                    ? 'border-sky-400 text-white'
-                    : 'border-transparent text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {item.label}
-              </button>
-            );
-          })}
-        </nav>
+        {/* Zone 2: Primary Desktop/Tablet Navigation (hidden on Homepage across all screen sizes) */}
+        {activeTab !== 'home' && (
+          <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-6">
+            {NAV_ITEMS.map((item) => {
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onSelectTab(item.id)}
+                  className={`whitespace-nowrap shrink-0 border-b-2 py-1.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-sky-400 ${
+                    isActive
+                      ? 'border-sky-400 text-white'
+                      : 'border-transparent text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </nav>
+        )}
       </div>
     </header>
   );

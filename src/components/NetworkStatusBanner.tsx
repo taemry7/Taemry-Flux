@@ -60,7 +60,7 @@ export const NetworkStatusBanner: React.FC<NetworkStatusBannerProps> = ({
             Internet Error
           </h2>
           <p className="mt-2 text-sm leading-relaxed text-slate-300">
-            No internet connection. Connect to the internet to run TAEMRY FLUX live signals and UID verification.
+            No internet connection. Connect to the internet to run TAEMRY FLUX live signals.
           </p>
           <button
             type="button"

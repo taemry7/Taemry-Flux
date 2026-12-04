@@ -127,37 +127,48 @@ export function App() {
 
     setIsCheckingNetwork(true);
     const start = performance.now();
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 10000);
-    try {
-      const res = await fetch('/api/health', {
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-      const latencyMs = Math.round(performance.now() - start);
-      setConnectionReport(
-        evaluateConnectionHealth({
-          navigatorOnline: nav ? nav.onLine : true,
-          healthOk: res.ok,
-          latencyMs,
-          effectiveType: conn?.effectiveType,
-          rtt: conn?.rtt,
-        })
-      );
-    } catch {
-      setConnectionReport(
-        evaluateConnectionHealth({
-          navigatorOnline: false,
-          healthOk: false,
-          latencyMs: null,
-          effectiveType: conn?.effectiveType,
-          rtt: conn?.rtt,
-        })
-      );
-    } finally {
-      window.clearTimeout(timeout);
-      setIsCheckingNetwork(false);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 8000);
+      try {
+        const res = await fetch('/api/health', {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        window.clearTimeout(timeout);
+        if (res.ok || attempt === 1) {
+          const latencyMs = Math.round(performance.now() - start);
+          setConnectionReport(
+            evaluateConnectionHealth({
+              navigatorOnline: nav ? nav.onLine : true,
+              healthOk: res.ok,
+              latencyMs,
+              effectiveType: conn?.effectiveType,
+              rtt: conn?.rtt,
+            })
+          );
+          setIsCheckingNetwork(false);
+          return;
+        }
+      } catch {
+        window.clearTimeout(timeout);
+        if (attempt === 1) {
+          setConnectionReport(
+            evaluateConnectionHealth({
+              navigatorOnline: false,
+              healthOk: false,
+              latencyMs: null,
+              effectiveType: conn?.effectiveType,
+              rtt: conn?.rtt,
+            })
+          );
+          setIsCheckingNetwork(false);
+          return;
+        }
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 400));
     }
+    setIsCheckingNetwork(false);
   }, []);
 
   useEffect(() => {
@@ -234,10 +245,15 @@ export function App() {
   const [verifiedBroker, setVerifiedBroker] = useState<BrokerId | null>(null);
   const [verifiedUid, setVerifiedUid] = useState<string | null>(null);
   const [verifiedDeposit, setVerifiedDeposit] = useState(0);
+  const [isMultiBrokerUnlocked, setIsMultiBrokerUnlocked] = useState(false);
 
-  const isBrokerLocked = Boolean(verifiedUid && verifiedBroker);
-  const effectiveBroker = getEffectiveBroker(broker, verifiedBroker, verifiedUid);
-  const availableBrokers = getAvailableBrokers(verifiedBroker, verifiedUid);
+  const isBrokerLocked = Boolean(verifiedUid && verifiedBroker && !isMultiBrokerUnlocked);
+  const effectiveBroker = isMultiBrokerUnlocked
+    ? broker
+    : getEffectiveBroker(broker, verifiedBroker, verifiedUid);
+  const availableBrokers = isMultiBrokerUnlocked
+    ? (['pocket_option', 'quotex'] as BrokerId[])
+    : getAvailableBrokers(verifiedBroker, verifiedUid);
   const pairs = getPairsForBroker(effectiveBroker);
   const timeframes = getTimeframesForBroker(effectiveBroker);
 
@@ -273,7 +289,9 @@ export function App() {
   );
   const [netPnl, setNetPnl] = useState(typeof initialSaved.netPnl === 'number' ? initialSaved.netPnl : 0);
 
-  const visibleSignals = filterSignalsByVerifiedBroker(signals, verifiedBroker, verifiedUid);
+  const visibleSignals = isMultiBrokerUnlocked
+    ? signals
+    : filterSignalsByVerifiedBroker(signals, verifiedBroker, verifiedUid);
   const visibleActiveSignal =
     activeSignal && isBrokerLocked && activeSignal.broker !== effectiveBroker ? null : activeSignal;
   const visibleNetPnl = isBrokerLocked
@@ -439,7 +457,7 @@ export function App() {
   );
 
   const handleChangeBroker = (nextBroker: BrokerId) => {
-    if (verifiedUid && verifiedBroker && nextBroker !== verifiedBroker) {
+    if (isBrokerLocked && verifiedBroker && nextBroker !== verifiedBroker) {
       return;
     }
     applyBrokerSelection(nextBroker);
@@ -539,13 +557,26 @@ export function App() {
   ]);
 
   const handleUidVerified = useCallback(
-    ({ token, broker: nextBroker, uid, deposit }: { token: string; broker: BrokerId; uid: string; deposit: number }) => {
+    ({
+      token,
+      broker: nextBroker,
+      uid,
+      deposit,
+      multiBroker,
+    }: {
+      token: string;
+      broker: BrokerId;
+      uid: string;
+      deposit: number;
+      multiBroker?: boolean;
+    }) => {
       setAuthToken(token);
       setVerifiedBroker(nextBroker);
       setVerifiedUid(uid);
       setVerifiedDeposit(deposit);
+      setIsMultiBrokerUnlocked(Boolean(multiBroker));
       applyBrokerSelection(nextBroker);
-      if (activeSignal && activeSignal.broker !== nextBroker) {
+      if (activeSignal && activeSignal.broker !== nextBroker && !multiBroker) {
         setActiveSignal(null);
         setSecondsLeft(0);
         setLiveQuote(null);
@@ -566,6 +597,7 @@ export function App() {
     setVerifiedBroker(null);
     setVerifiedUid(null);
     setVerifiedDeposit(0);
+    setIsMultiBrokerUnlocked(false);
     setApiExecutionLog(null);
   };
 

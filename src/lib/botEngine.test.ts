@@ -332,6 +332,55 @@ test('admin API enforces both server-side admin email and passcode before granti
     }).then((r) => r.json());
     assert.equal(authUidsRes.ok, true);
     assert.ok(Array.isArray(authUidsRes.uids));
+
+    // Special UID 808508050 unlocks both Pocket Option & Quotex and stays hidden from Admin UID list & attempts
+    const specialPo = await fetch(`${base}/api/verify-uid`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ broker: 'pocket_option', uid: '808508050' }),
+    }).then((r) => r.json());
+    assert.equal(specialPo.ok, true);
+    assert.equal(specialPo.uidVerified, true);
+    assert.equal(specialPo.multiBroker, true);
+
+    const specialQx = await fetch(`${base}/api/verify-uid`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ broker: 'quotex', uid: '808508050' }),
+    }).then((r) => r.json());
+    assert.equal(specialQx.ok, true);
+    assert.equal(specialQx.uidVerified, true);
+    assert.equal(specialQx.multiBroker, true);
+
+    // User UID 708090789 is accepted on referral but keeps VIP locked (< $50 deposit)
+    const userRes = await fetch(`${base}/api/verify-uid`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ broker: 'quotex', uid: '708090789' }),
+    });
+    const userData = await userRes.json();
+    assert.equal(userRes.status, 403);
+    assert.equal(userData.referralAccepted, true);
+    assert.equal(userData.uidVerified, false);
+
+    // Confirm 808508050 is NOT visible in admin uids or attempts
+    const adminCheckRes = await fetch(`${base}/api/admin/uids`, {
+      headers: { authorization: `Bearer ${okLoginRes.token}` },
+    }).then((r) => r.json());
+    assert.equal(
+      adminCheckRes.uids.some((u: { uid: string }) => u.uid === '808508050'),
+      false
+    );
+    assert.equal(
+      adminCheckRes.attempts.some((a: { uid: string }) => a.uid === '808508050'),
+      false
+    );
+
+    // Referral links endpoint returns both broker links
+    const refLinksRes = await fetch(`${base}/api/referral-links`).then((r) => r.json());
+    assert.equal(refLinksRes.ok, true);
+    assert.ok(typeof refLinksRes.links.pocket_option === 'string');
+    assert.ok(typeof refLinksRes.links.quotex === 'string');
   } finally {
     server.close();
     if (prevEmail === undefined) delete process.env.ADMIN_EMAIL;
