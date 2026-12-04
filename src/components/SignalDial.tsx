@@ -456,7 +456,7 @@ export const SignalDial: React.FC<SignalDialProps> = ({
             </div>
           </div>
 
-          {/* Unlock VIP Gate (for unverified users after free trial) */}
+          {/* Unlock VIP Gate */}
           {!verifiedUid && requiresVipUnlock && (
             <div
               data-testid="vip-unlock-gate"

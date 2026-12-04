@@ -7,12 +7,14 @@ import { MartingalePanel } from './components/MartingalePanel';
 import { StrategyScanner } from './components/StrategyScanner';
 import { HistoryView } from './components/HistoryView';
 import { AnalyticsView } from './components/AnalyticsView';
-import { SettingsView } from './components/SettingsView';
+import { SettingsView, type PublicAppConfig } from './components/SettingsView';
 import { VerifyAccessModal } from './components/VerifyAccessModal';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { NetworkStatusBanner } from './components/NetworkStatusBanner';
 import { AdminControlView } from './components/AdminControlView';
 import { LiveCandlesBackground } from './components/LiveCandlesBackground';
+import { TaemryBotPermissionModal } from './components/TaemryBotPermissionModal';
+import { TaemryBotFloatingOverlay } from './components/TaemryBotFloatingOverlay';
 import {
   evaluateConnectionHealth,
   getPageTransitionDelayMs,
@@ -22,11 +24,9 @@ import {
 import {
   applyMartingaleOutcome,
   calculateStake,
-  canGenerateSignal,
   DEFAULT_PAYOUT_RATE,
   filterSignalsByVerifiedBroker,
   formatClock24h,
-  FREE_SIGNAL_LIMIT,
   generateTradingSignal,
   getAvailableBrokers,
   getEffectiveBroker,
@@ -35,6 +35,7 @@ import {
   resolveSignalOutcome,
   type BrokerId,
   type MarketPair,
+  type SignalDirection,
   type TradingSignal,
 } from './lib/botEngine';
 import {
@@ -47,6 +48,7 @@ import {
 const STORAGE_KEY = 'taemry_flux_trading_state_v1';
 const TIMEZONE_STORAGE_KEY = 'taemry_flux_timezone_v1';
 const LEGACY_STORAGE_KEY = 'apexsignal_trading_state_v1';
+const BOT_OVERLAY_PERMS_KEY = 'taemry_flux_bot_overlay_perms_v1';
 
 function loadPersistedTradingState(): {
   signals?: TradingSignal[];
@@ -54,7 +56,6 @@ function loadPersistedTradingState(): {
   payoutPercent?: number;
   stepIndex?: number;
   netPnl?: number;
-  freeSignalsUsed?: number;
 } {
   try {
     const raw =
@@ -254,6 +255,95 @@ export function App() {
   const [verifiedDeposit, setVerifiedDeposit] = useState(0);
   const [isMultiBrokerUnlocked, setIsMultiBrokerUnlocked] = useState(false);
 
+  const isVipUnlocked = Boolean(verifiedUid && verifiedDeposit >= 50);
+
+  const [appConfig, setAppConfig] = useState<PublicAppConfig>({
+    botShortcutEnabled: true,
+    appDownloadEnabled: true,
+    appPackageSizeMb: 35,
+    appVersion: '2.4.0',
+  });
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/app-config', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (active && data?.ok && data.config) {
+          setAppConfig({
+            botShortcutEnabled: data.config.botShortcutEnabled !== false,
+            appDownloadEnabled: data.config.appDownloadEnabled !== false,
+            appPackageSizeMb:
+              typeof data.config.appPackageSizeMb === 'number'
+                ? data.config.appPackageSizeMb
+                : 35,
+            appVersion:
+              typeof data.config.appVersion === 'string' && data.config.appVersion.trim()
+                ? data.config.appVersion.trim()
+                : '2.4.0',
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const [chromePermGranted, setChromePermGranted] = useState<boolean>(() => {
+    try {
+      const raw = window.localStorage.getItem(BOT_OVERLAY_PERMS_KEY);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw) as { chromeGranted?: boolean };
+      return Boolean(parsed?.chromeGranted);
+    } catch {
+      return false;
+    }
+  });
+  const [mobileDisplayPermGranted, setMobileDisplayPermGranted] = useState<boolean>(() => {
+    try {
+      const raw = window.localStorage.getItem(BOT_OVERLAY_PERMS_KEY);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw) as { mobileDisplayGranted?: boolean };
+      return Boolean(parsed?.mobileDisplayGranted);
+    } catch {
+      return false;
+    }
+  });
+  const [isBotShortcutEnabled, setIsBotShortcutEnabled] = useState<boolean>(() => {
+    try {
+      const raw = window.localStorage.getItem(BOT_OVERLAY_PERMS_KEY);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw) as {
+        chromeGranted?: boolean;
+        mobileDisplayGranted?: boolean;
+        shortcutEnabled?: boolean;
+      };
+      return Boolean(
+        parsed?.chromeGranted && parsed?.mobileDisplayGranted && parsed?.shortcutEnabled
+      );
+    } catch {
+      return false;
+    }
+  });
+  const [isBotPermModalOpen, setIsBotPermModalOpen] = useState(false);
+  const [placedSignalKey, setPlacedSignalKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        BOT_OVERLAY_PERMS_KEY,
+        JSON.stringify({
+          chromeGranted: chromePermGranted,
+          mobileDisplayGranted: mobileDisplayPermGranted,
+          shortcutEnabled: isBotShortcutEnabled,
+        })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [chromePermGranted, mobileDisplayPermGranted, isBotShortcutEnabled]);
+
   const isBrokerLocked = Boolean(verifiedUid && verifiedBroker && !isMultiBrokerUnlocked);
   const effectiveBroker = isMultiBrokerUnlocked
     ? broker
@@ -306,13 +396,6 @@ export function App() {
     Array.isArray(initialSaved.signals) ? initialSaved.signals : []
   );
 
-  // Free trial counter for unverified users (3/3 guaranteed WIN before Unlock VIP)
-  const [freeSignalsUsed, setFreeSignalsUsed] = useState(
-    typeof initialSaved.freeSignalsUsed === 'number' && initialSaved.freeSignalsUsed >= 0
-      ? Math.min(FREE_SIGNAL_LIMIT, Math.floor(initialSaved.freeSignalsUsed))
-      : 0
-  );
-
   // Martingale Risk State
   const baseStake =
     typeof initialSaved.baseStake === 'number' && initialSaved.baseStake >= 1 ? initialSaved.baseStake : 10;
@@ -334,11 +417,8 @@ export function App() {
     ? +visibleSignals.reduce((sum, s) => sum + (s.pnlDelta || 0), 0).toFixed(2)
     : netPnl;
 
-  const signalAccess = canGenerateSignal({
-    verifiedUid,
-    freeSignalsUsed,
-    activeOutcome: visibleActiveSignal?.outcome ?? null,
-  });
+  const requiresVipUnlock =
+    !isVipUnlocked && visibleActiveSignal?.outcome !== 'PENDING';
 
   // 24-hour live clock tick in active visitor country UTC timezone
   useEffect(() => {
@@ -366,7 +446,7 @@ export function App() {
         .catch(() => {});
     };
     fetchLiveQuotes();
-    const timer = window.setInterval(fetchLiveQuotes, 15000);
+    const timer = window.setInterval(fetchLiveQuotes, 8000);
     return () => {
       active = false;
       window.clearInterval(timer);
@@ -384,13 +464,12 @@ export function App() {
           payoutPercent,
           stepIndex,
           netPnl,
-          freeSignalsUsed,
         })
       );
     } catch {
       // Ignore storage quota errors
     }
-  }, [signals, baseStake, payoutPercent, stepIndex, netPnl, freeSignalsUsed]);
+  }, [signals, baseStake, payoutPercent, stepIndex, netPnl]);
 
   const applyOutcomeAndUpdate = useCallback(
     (outcome: 'WIN' | 'LOSS', targetSignalId: string) => {
@@ -398,8 +477,7 @@ export function App() {
         signals.find((s) => s.id === targetSignalId) ??
         (activeSignal && activeSignal.id === targetSignalId ? activeSignal : undefined);
 
-      // Guarantee 100% WIN on free trial signals
-      const finalOutcome: 'WIN' | 'LOSS' = targetSignal?.isFreeTrial ? 'WIN' : outcome;
+      const finalOutcome: 'WIN' | 'LOSS' = outcome;
 
       const effectivePayout =
         targetSignal?.payout && targetSignal.payout > 0
@@ -483,7 +561,7 @@ export function App() {
           settledSignalIdRef.current = activeSignal.id;
           const outcome = resolveSignalOutcome({
             strength: activeSignal.strength,
-            isFreeTrial: activeSignal.isFreeTrial,
+            isFreeTrial: false,
           });
           applyOutcomeRef.current(outcome, activeSignal.id);
         }
@@ -539,15 +617,18 @@ export function App() {
   };
 
   const handleGenerateSignal = useCallback(() => {
-    const access = canGenerateSignal({
-      verifiedUid,
-      freeSignalsUsed,
-      activeOutcome: visibleActiveSignal?.outcome ?? null,
-    });
-    if (!access.allowed) {
-      if (access.requiresVipUnlock) {
-        setIsVerifyModalOpen(true);
-      }
+    if (!isVipUnlocked || !authToken || !verifiedUid) {
+      setIsVerifyModalOpen(true);
+      return;
+    }
+    if (visibleActiveSignal?.outcome === 'PENDING') {
+      return;
+    }
+    if (
+      (typeof navigator !== 'undefined' && !navigator.onLine) ||
+      connectionReport.status === 'offline'
+    ) {
+      setApiExecutionLog('Internet Error — Live server connection required.');
       return;
     }
 
@@ -557,11 +638,10 @@ export function App() {
     if (!pair || !tf) return;
 
     const currentStake = calculateStake(baseStake, stepIndex);
-    const nextUsedCount = access.isFreeTrial ? freeSignalsUsed + 1 : freeSignalsUsed;
     setIsScanning(true);
     setApiExecutionLog(null);
 
-    window.setTimeout(() => {
+    window.setTimeout(async () => {
       const tradeTime = new Date();
       const liveSpot = liveSpotMap[pair.symbol];
       const livePair =
@@ -575,26 +655,13 @@ export function App() {
           timeframe: tf,
           now: tradeTime,
         }),
-        isFreeTrial: access.isFreeTrial,
+        isFreeTrial: false,
       };
       const isSecondsTf = nextSignal.durationSeconds < 60;
       const entryClock = formatClock24h(new Date(nextSignal.entryTime), activeTimeZone);
-      const waitSec = isSecondsTf
-        ? 0
-        : Math.max(0, Math.ceil((Date.parse(nextSignal.entryTime) - Date.now()) / 1000));
-      setIsScanning(false);
-      setActiveSignal(nextSignal);
-      setEntryWaitSeconds(waitSec);
-      setEntryTotalWaitSeconds(Math.max(1, waitSec));
-      setSecondsLeft(nextSignal.durationSeconds);
-      setLiveQuote(nextSignal.entryPrice);
-      setSignals((prev) => [nextSignal, ...prev]);
-      if (access.isFreeTrial) {
-        setFreeSignalsUsed(nextUsedCount);
-      }
 
-      if (authToken && verifiedUid) {
-        fetch('/api/bot/signal', {
+      try {
+        const res = await fetch('/api/bot/signal', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -605,54 +672,54 @@ export function App() {
             direction: nextSignal.direction,
             stake: currentStake,
           }),
-        })
-          .then((r) => r.json())
-          .then((resData) => {
-            if (resData?.ok && resData.executed) {
-              setApiExecutionLog(
-                isSecondsTf
-                  ? `VIP Active · ${String(resData.broker).replace('_', ' ').toUpperCase()} · ${resData.uid} · $${resData.executed.stake} ${resData.executed.direction}`
-                  : `VIP Scheduled for ${entryClock} · ${String(resData.broker).replace('_', ' ').toUpperCase()} · ${resData.uid} · $${resData.executed.stake} ${resData.executed.direction}`
-              );
-            } else {
-              setApiExecutionLog(
-                resData?.message ||
-                  (isSecondsTf
-                    ? `${nextSignal.direction} Active · ${nextSignal.timeframe}`
-                    : `Place ${nextSignal.direction} at ${entryClock} · Scheduled`)
-              );
-            }
-          })
-          .catch(() => {
-            setApiExecutionLog(
-              isSecondsTf
-                ? `${nextSignal.direction} Active · ${nextSignal.timeframe} (API offline).`
-                : `Place ${nextSignal.direction} at ${entryClock} (API offline).`
-            );
-          });
-      } else {
+        });
+        const resData = await res.json().catch(() => null);
+        if (!res.ok || !resData?.ok || !resData.executed) {
+          setIsScanning(false);
+          setApiExecutionLog(
+            resData?.message || 'Live VIP verification required to execute signals.'
+          );
+          if (res.status === 401 || res.status === 403) {
+            setIsVerifyModalOpen(true);
+          }
+          return;
+        }
+
+        const waitSec = isSecondsTf
+          ? 0
+          : Math.max(0, Math.ceil((Date.parse(nextSignal.entryTime) - Date.now()) / 1000));
+        setIsScanning(false);
+        setActiveSignal(nextSignal);
+        setEntryWaitSeconds(waitSec);
+        setEntryTotalWaitSeconds(Math.max(1, waitSec));
+        setSecondsLeft(nextSignal.durationSeconds);
+        setLiveQuote(nextSignal.entryPrice);
+        setSignals((prev) => [nextSignal, ...prev]);
         setApiExecutionLog(
           isSecondsTf
-            ? `${nextSignal.direction} Active · ${nextSignal.timeframe} (${utcOffsetLabel})`
-            : `Place ${nextSignal.direction} at ${entryClock} (${utcOffsetLabel})`
+            ? `VIP Live · ${String(resData.broker).replace('_', ' ').toUpperCase()} · ${resData.uid} · $${resData.executed.stake} ${resData.executed.direction}`
+            : `VIP Live · Place at ${entryClock} · ${String(resData.broker).replace('_', ' ').toUpperCase()} · ${resData.uid} · $${resData.executed.stake} ${resData.executed.direction}`
         );
+      } catch {
+        setIsScanning(false);
+        setApiExecutionLog('Internet Error — Unable to reach live server.');
       }
     }, 450);
   }, [
-    activeTimeZone,
-    utcOffsetLabel,
-    visibleActiveSignal?.outcome,
+    isVipUnlocked,
     authToken,
-    baseStake,
-    effectiveBroker,
-    freeSignalsUsed,
-    liveSpotMap,
+    verifiedUid,
+    visibleActiveSignal?.outcome,
+    connectionReport.status,
     pairs,
     selectedPairId,
-    selectedTimeframe,
-    stepIndex,
     timeframes,
-    verifiedUid,
+    selectedTimeframe,
+    baseStake,
+    stepIndex,
+    liveSpotMap,
+    effectiveBroker,
+    activeTimeZone,
   ]);
 
   const handleUidVerified = useCallback(
@@ -697,8 +764,100 @@ export function App() {
     setVerifiedUid(null);
     setVerifiedDeposit(0);
     setIsMultiBrokerUnlocked(false);
+    setIsBotShortcutEnabled(false);
+    setIsBotPermModalOpen(false);
+    setPlacedSignalKey(null);
     setApiExecutionLog(null);
   };
+
+  const handleToggleBotShortcut = useCallback(() => {
+    if (!isVipUnlocked) return;
+    if (!chromePermGranted || !mobileDisplayPermGranted) {
+      setIsBotPermModalOpen(true);
+      return;
+    }
+    setIsBotShortcutEnabled((prev) => !prev);
+  }, [isVipUnlocked, chromePermGranted, mobileDisplayPermGranted]);
+
+  const handlePlaceMiniTrade = useCallback(
+    async (direction: SignalDirection): Promise<boolean> => {
+      if (!isVipUnlocked || !authToken || !verifiedUid) return false;
+      if (
+        (typeof navigator !== 'undefined' && !navigator.onLine) ||
+        connectionReport.status === 'offline'
+      ) {
+        setApiExecutionLog('Internet Error — Live server connection required.');
+        return false;
+      }
+
+      const activePairs = pairs.filter((p) => p.available !== false && p.payout > 0);
+      const targetPair =
+        (visibleActiveSignal &&
+          activePairs.find((p) => p.id === visibleActiveSignal.pairId)) ??
+        activePairs.find((p) => p.id === selectedPairId) ??
+        activePairs[0];
+      const symbol = visibleActiveSignal?.symbol ?? targetPair?.symbol ?? 'EUR/USD';
+      const currentStake = calculateStake(baseStake, stepIndex);
+      const actionLabel = direction === 'CALL' ? 'BUY' : 'SELL';
+
+      try {
+        const res = await fetch('/api/bot/signal', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({
+            pair: symbol,
+            direction,
+            stake: currentStake,
+          }),
+        });
+        const data = await res.json().catch(() => null);
+        if (res.ok && data?.ok) {
+          if (visibleActiveSignal) {
+            setPlacedSignalKey(visibleActiveSignal.id);
+          }
+          setApiExecutionLog(
+            `Placed Live ${actionLabel} · ${symbol} · $${currentStake}`
+          );
+          try {
+            if ('Notification' in window && Notification.permission === 'granted') {
+              new Notification(`TAEMRY BOT · ${actionLabel} Placed`, {
+                body: `${symbol} · $${currentStake}`,
+              });
+            }
+          } catch {
+            // Ignore restricted notification context
+          }
+          return true;
+        }
+        setApiExecutionLog(data?.message || 'Live server rejected trade placement.');
+        return false;
+      } catch {
+        setApiExecutionLog('Internet Error — Unable to place trade on live server.');
+        return false;
+      }
+    },
+    [
+      isVipUnlocked,
+      authToken,
+      verifiedUid,
+      connectionReport.status,
+      pairs,
+      visibleActiveSignal,
+      selectedPairId,
+      baseStake,
+      stepIndex,
+    ]
+  );
+
+  const isBotShortcutAllowed = isVipUnlocked && appConfig.botShortcutEnabled;
+  const isBotOverlayVisible =
+    isBotShortcutAllowed &&
+    chromePermGranted &&
+    mobileDisplayPermGranted &&
+    isBotShortcutEnabled;
 
   return (
     <div
@@ -727,6 +886,9 @@ export function App() {
           verifiedUid={verifiedUid}
           verifiedDeposit={verifiedDeposit}
           onOpenVerify={() => setIsVerifyModalOpen(true)}
+          isVipUnlocked={isBotShortcutAllowed}
+          isBotShortcutActive={isBotOverlayVisible}
+          onToggleBotShortcut={handleToggleBotShortcut}
         />
 
         <MarketTicker
@@ -787,7 +949,7 @@ export function App() {
                       apiExecutionLog={visibleActiveSignal || !isBrokerLocked ? apiExecutionLog : null}
                       verifiedUid={verifiedUid}
                       verifiedDeposit={verifiedDeposit}
-                      requiresVipUnlock={signalAccess.requiresVipUnlock}
+                      requiresVipUnlock={requiresVipUnlock}
                       onOpenVerify={() => setIsVerifyModalOpen(true)}
                       onGenerateSignal={handleGenerateSignal}
                     />
@@ -842,6 +1004,7 @@ export function App() {
                   timezoneLabel={timezoneLabel}
                   utcOffsetLabel={utcOffsetLabel}
                   liveClock24h={liveClock24h}
+                  appConfig={appConfig}
                   onChangeTimezone={handleChangeTimezone}
                   onOpenVerify={() => setIsVerifyModalOpen(true)}
                   onLogout={handleLogout}
@@ -863,6 +1026,38 @@ export function App() {
         defaultBroker={effectiveBroker}
         onUidVerified={handleUidVerified}
       />
+
+      {isBotShortcutAllowed && (
+        <TaemryBotPermissionModal
+          isOpen={isBotPermModalOpen}
+          onClose={() => setIsBotPermModalOpen(false)}
+          chromeGranted={chromePermGranted}
+          mobileDisplayGranted={mobileDisplayPermGranted}
+          onGrantChrome={() => setChromePermGranted(true)}
+          onGrantMobileDisplay={() => setMobileDisplayPermGranted(true)}
+          onActivateShortcut={() => {
+            setIsBotShortcutEnabled(true);
+            setIsBotPermModalOpen(false);
+          }}
+        />
+      )}
+
+      {isBotOverlayVisible && (
+        <TaemryBotFloatingOverlay
+          pairs={pairs}
+          selectedPairId={selectedPairId}
+          onChangePair={setSelectedPairId}
+          timeframes={timeframes}
+          selectedTimeframe={selectedTimeframe}
+          onChangeTimeframe={setSelectedTimeframe}
+          timeZone={activeTimeZone}
+          isScanning={isScanning}
+          activeSignal={visibleActiveSignal}
+          onStartBot={handleGenerateSignal}
+          onPlaceTrade={handlePlaceMiniTrade}
+          placedSignalKey={placedSignalKey}
+        />
+      )}
       </div>
       )}
     </div>

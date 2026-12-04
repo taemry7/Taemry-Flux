@@ -1,5 +1,20 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ShieldCheck, Lock, LogOut, Plus, Trash2, Search, RefreshCw, Edit3, Eye, EyeOff, Link2 } from 'lucide-react';
+import {
+  ShieldCheck,
+  Lock,
+  LogOut,
+  Plus,
+  Trash2,
+  Search,
+  RefreshCw,
+  Edit3,
+  Eye,
+  EyeOff,
+  Link2,
+  Bot,
+  Smartphone,
+  CheckCircle2,
+} from 'lucide-react';
 import type { BrokerId } from '../lib/botEngine';
 
 async function readJsonSafe<T = Record<string, unknown>>(
@@ -58,6 +73,14 @@ export const AdminControlView: React.FC = () => {
   const [qxLinkInput, setQxLinkInput] = useState('https://qxbroker.com/en/sign-up');
   const [isSavingLinks, setIsSavingLinks] = useState(false);
   const [linksMsg, setLinksMsg] = useState<{ text: string; ok: boolean } | null>(null);
+
+  // TAEMRY BOT Shortcut & App Download Control
+  const [botShortcutEnabled, setBotShortcutEnabled] = useState(true);
+  const [appDownloadEnabled, setAppDownloadEnabled] = useState(true);
+  const [appPackageSizeMb, setAppPackageSizeMb] = useState('35');
+  const [appVersionInput, setAppVersionInput] = useState('2.4.0');
+  const [isSavingAppConfig, setIsSavingAppConfig] = useState(false);
+  const [appConfigMsg, setAppConfigMsg] = useState<{ text: string; ok: boolean } | null>(null);
 
   // Filter & Search
   const [filterBroker, setFilterBroker] = useState<'all' | BrokerId>('all');
@@ -118,10 +141,16 @@ export const AdminControlView: React.FC = () => {
       setUids(Array.isArray(data.uids) ? data.uids : []);
       setAttempts(Array.isArray(data.attempts) ? data.attempts : []);
 
-      const linksRes = await fetch('/api/admin/referral-links', {
-        headers: { Authorization: `Bearer ${tokenToUse}` },
-        cache: 'no-store',
-      });
+      const [linksRes, configRes] = await Promise.all([
+        fetch('/api/admin/referral-links', {
+          headers: { Authorization: `Bearer ${tokenToUse}` },
+          cache: 'no-store',
+        }),
+        fetch('/api/admin/app-config', {
+          headers: { Authorization: `Bearer ${tokenToUse}` },
+          cache: 'no-store',
+        }),
+      ]);
       const { data: linksData } = await readJsonSafe<{
         ok?: boolean;
         links?: { pocket_option?: string; quotex?: string };
@@ -129,6 +158,26 @@ export const AdminControlView: React.FC = () => {
       if (linksRes.ok && linksData?.ok && linksData.links) {
         if (linksData.links.pocket_option) setPoLinkInput(linksData.links.pocket_option);
         if (linksData.links.quotex) setQxLinkInput(linksData.links.quotex);
+      }
+
+      const { data: configData } = await readJsonSafe<{
+        ok?: boolean;
+        config?: {
+          botShortcutEnabled?: boolean;
+          appDownloadEnabled?: boolean;
+          appPackageSizeMb?: number;
+          appVersion?: string;
+        };
+      }>(configRes);
+      if (configRes.ok && configData?.ok && configData.config) {
+        setBotShortcutEnabled(configData.config.botShortcutEnabled !== false);
+        setAppDownloadEnabled(configData.config.appDownloadEnabled !== false);
+        if (typeof configData.config.appPackageSizeMb === 'number') {
+          setAppPackageSizeMb(String(configData.config.appPackageSizeMb));
+        }
+        if (typeof configData.config.appVersion === 'string') {
+          setAppVersionInput(configData.config.appVersion);
+        }
       }
     } catch {
       setActionMsg({ text: 'Unable to reach Admin Control server. Check connection and retry.', ok: false });
@@ -320,6 +369,113 @@ export const AdminControlView: React.FC = () => {
     }
   };
 
+  const handleQuickApproveVip = async (broker: BrokerId, uid: string, deposit = 50) => {
+    setActionMsg(null);
+    try {
+      const res = await fetch('/api/admin/uids', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ broker, uid, deposit }),
+      });
+      const { data } = await readJsonSafe<{
+        ok?: boolean;
+        uids?: SavedUidItem[];
+        message?: string;
+      }>(res);
+      if (res.status === 401) {
+        setAdminToken('');
+        setAuthError('Session expired. Please sign in again.');
+        return;
+      }
+      if (res.ok && data?.ok) {
+        setUids(Array.isArray(data.uids) ? data.uids : []);
+        setActionMsg({ text: `Approved ${uid} with $${deposit.toFixed(2)} VIP access.`, ok: true });
+      } else {
+        setActionMsg({ text: data?.message || 'Failed to approve UID.', ok: false });
+      }
+    } catch {
+      setActionMsg({ text: 'Unable to reach Admin Control server.', ok: false });
+    }
+  };
+
+  const handleSaveAppConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAppConfigMsg(null);
+    const sizeNum = Number(appPackageSizeMb);
+    if (!Number.isFinite(sizeNum) || sizeNum < 1 || sizeNum > 500) {
+      setAppConfigMsg({ text: 'App package size must be between 1 and 500 MB.', ok: false });
+      return;
+    }
+    setIsSavingAppConfig(true);
+    try {
+      const res = await fetch('/api/admin/app-config', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          botShortcutEnabled,
+          appDownloadEnabled,
+          appPackageSizeMb: Math.round(sizeNum),
+          appVersion: appVersionInput.trim() || '2.4.0',
+        }),
+      });
+      const { data } = await readJsonSafe<{
+        ok?: boolean;
+        config?: {
+          botShortcutEnabled: boolean;
+          appDownloadEnabled: boolean;
+          appPackageSizeMb: number;
+          appVersion: string;
+        };
+        message?: string;
+      }>(res);
+      if (res.status === 401) {
+        setAdminToken('');
+        setAuthError('Session expired. Please sign in again.');
+        return;
+      }
+      if (!res.ok || !data?.ok) {
+        setAppConfigMsg({ text: data?.message || 'Failed to update app configuration.', ok: false });
+        return;
+      }
+      if (data.config) {
+        setBotShortcutEnabled(data.config.botShortcutEnabled);
+        setAppDownloadEnabled(data.config.appDownloadEnabled);
+        setAppPackageSizeMb(String(data.config.appPackageSizeMb));
+        setAppVersionInput(data.config.appVersion);
+      }
+      setAppConfigMsg({ text: 'Updated TAEMRY BOT shortcut & mobile app download settings.', ok: true });
+    } catch {
+      setAppConfigMsg({ text: 'Unable to reach Admin Control server while saving config.', ok: false });
+    } finally {
+      setIsSavingAppConfig(false);
+    }
+  };
+
+  const handleClearAttempts = async () => {
+    try {
+      const res = await fetch('/api/admin/attempts', {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (res.status === 401) {
+        setAdminToken('');
+        setAuthError('Session expired. Please sign in again.');
+        return;
+      }
+      if (res.ok) {
+        setAttempts([]);
+      }
+    } catch {
+      // Ignore transient error
+    }
+  };
+
   const handleAdminLogout = () => {
     if (adminToken) {
       fetch('/api/admin/logout', {
@@ -354,7 +510,9 @@ export const AdminControlView: React.FC = () => {
             <h1 className="font-display text-lg font-bold text-white">
               TAEMRY <span className="text-[#38bdf8]">FLUX</span> Admin Control
             </h1>
-            <p className="font-mono text-xs text-slate-400">Restricted UID &amp; Deposit Panel</p>
+            <p className="font-mono text-xs text-slate-400">
+              VIP Access, TAEMRY BOT Shortcut, Referral Links &amp; App Distribution
+            </p>
           </div>
         </div>
 
@@ -539,7 +697,7 @@ export const AdminControlView: React.FC = () => {
                       type="text"
                       value={formUid}
                       onChange={(e) => setFormUid(e.target.value)}
-                      placeholder="e.g. 708090789 or QX20001"
+                      placeholder="Enter trader UID"
                       className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2.5 font-mono text-sm text-white focus:border-sky-500 focus:outline-none"
                     />
                   </div>
@@ -647,6 +805,99 @@ export const AdminControlView: React.FC = () => {
                   </div>
                 )}
               </section>
+
+              {/* TAEMRY BOT Shortcut & Mobile App Download Config */}
+              <section className="rounded-xl border border-slate-800 bg-[#0b1628]/95 p-5">
+                <div className="flex items-center gap-2">
+                  <Bot className="h-4 w-4 text-sky-400" aria-hidden="true" />
+                  <h2 className="font-display text-base font-bold text-white">
+                    TAEMRY BOT &amp; App Control
+                  </h2>
+                </div>
+                <p className="mt-1 text-xs text-slate-400">
+                  Manage VIP floating TAEMRY BOT side shortcut and Settings mobile app download (iOS &amp; Android).
+                </p>
+
+                <form onSubmit={handleSaveAppConfig} className="mt-4 space-y-3.5">
+                  <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-[#060d18] px-3 py-2.5 cursor-pointer">
+                    <span className="flex items-center gap-2 text-xs font-medium text-white">
+                      <Bot className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+                      <span>VIP TAEMRY BOT Side Shortcut</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={botShortcutEnabled}
+                      onChange={(e) => setBotShortcutEnabled(e.target.checked)}
+                      className="h-4 w-4 accent-sky-500"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-[#060d18] px-3 py-2.5 cursor-pointer">
+                    <span className="flex items-center gap-2 text-xs font-medium text-white">
+                      <Smartphone className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+                      <span>Settings App Download (iOS/Android)</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={appDownloadEnabled}
+                      onChange={(e) => setAppDownloadEnabled(e.target.checked)}
+                      className="h-4 w-4 accent-sky-500"
+                    />
+                  </label>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="admin-app-size" className="mb-1 block text-xs font-medium text-slate-300">
+                        App Size (MB)
+                      </label>
+                      <input
+                        id="admin-app-size"
+                        type="number"
+                        min={1}
+                        max={500}
+                        value={appPackageSizeMb}
+                        onChange={(e) => setAppPackageSizeMb(e.target.value)}
+                        className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="admin-app-version" className="mb-1 block text-xs font-medium text-slate-300">
+                        App Version
+                      </label>
+                      <input
+                        id="admin-app-version"
+                        type="text"
+                        value={appVersionInput}
+                        onChange={(e) => setAppVersionInput(e.target.value)}
+                        placeholder="2.4.0"
+                        className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isSavingAppConfig}
+                    className="w-full rounded-lg border border-sky-500/40 bg-sky-500/15 px-4 py-2 text-xs font-bold text-sky-300 hover:bg-sky-500/25 disabled:opacity-60 cursor-pointer"
+                  >
+                    {isSavingAppConfig ? 'Saving Settings...' : 'Save App & Bot Config'}
+                  </button>
+                </form>
+
+                {appConfigMsg && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className={`mt-3 rounded-lg border px-3 py-2 text-xs font-medium ${
+                      appConfigMsg.ok
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                    }`}
+                  >
+                    {appConfigMsg.text}
+                  </div>
+                )}
+              </section>
             </div>
 
             {/* Saved UIDs & Deposits Table */}
@@ -721,6 +972,18 @@ export const AdminControlView: React.FC = () => {
                         </td>
                         <td className="py-3 pl-3 text-right">
                           <div className="inline-flex items-center gap-2">
+                            {item.deposit < 50 && (
+                              <button
+                                type="button"
+                                aria-label={`Approve VIP for ${item.uid}`}
+                                title="Set $50 VIP"
+                                onClick={() => handleQuickApproveVip(item.broker, item.uid, 50)}
+                                className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                              >
+                                <CheckCircle2 className="inline h-3 w-3 mr-1" aria-hidden="true" />
+                                $50 VIP
+                              </button>
+                            )}
                             <button
                               type="button"
                               aria-label={`Edit ${item.uid}`}
@@ -758,11 +1021,20 @@ export const AdminControlView: React.FC = () => {
 
               {attempts.length > 0 && (
                 <div className="mt-6 border-t border-slate-800 pt-4">
-                  <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
-                    Recent User UID Checks
-                  </h3>
-                  <div className="mt-2 space-y-2">
-                    {attempts.slice(0, 5).map((att, idx) => (
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+                      Recent User UID Checks ({attempts.length})
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={handleClearAttempts}
+                      className="rounded border border-slate-700 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:border-rose-500/40 hover:text-rose-300 cursor-pointer"
+                    >
+                      Clear Logs
+                    </button>
+                  </div>
+                  <div className="mt-2 max-h-64 overflow-y-auto space-y-2 pr-1">
+                    {attempts.map((att, idx) => (
                       <div
                         key={`${att.broker}-${att.uid}-${att.checkedAt}-${idx}`}
                         className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#060d18] px-3 py-2 text-xs"
@@ -778,6 +1050,15 @@ export const AdminControlView: React.FC = () => {
                           <span className={att.uidVerified ? 'text-emerald-400' : 'text-amber-400'}>
                             {att.uidVerified ? 'Verified' : att.referralAccepted ? 'Deposit < $50' : 'Not Saved'}
                           </span>
+                          {!att.uidVerified && (
+                            <button
+                              type="button"
+                              onClick={() => handleQuickApproveVip(att.broker, att.uid, Math.max(50, att.deposit || 50))}
+                              className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                            >
+                              Approve $50
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -787,7 +1068,7 @@ export const AdminControlView: React.FC = () => {
                             }}
                             className="rounded border border-slate-700 px-2 py-0.5 text-[11px] font-medium text-sky-300 hover:border-sky-500 cursor-pointer"
                           >
-                            Edit / Save
+                            Edit
                           </button>
                         </div>
                       </div>

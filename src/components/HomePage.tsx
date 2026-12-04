@@ -323,9 +323,6 @@ export const HomePage: React.FC<HomePageProps> = ({
           text: data.message || 'UID verification failed.',
           ok: false,
         });
-        if (data.referralAccepted) {
-          setRedirectSeconds(5);
-        }
         return;
       }
 
@@ -519,7 +516,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               onClick={onStartBot}
               className="hidden mt-3 w-full items-center justify-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs font-bold text-amber-300 hover:bg-amber-500/25 cursor-pointer"
             >
-              <span>Open Bot (Free Trial · VIP Locked until $50+ Deposit)</span>
+              <span>Open Bot (VIP Locked until $50+ Deposit)</span>
             </button>
           )}
 

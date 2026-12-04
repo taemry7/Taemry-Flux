@@ -431,6 +431,51 @@ test('admin API enforces both server-side admin email and passcode before granti
     assert.equal(refLinksRes.ok, true);
     assert.ok(typeof refLinksRes.links.pocket_option === 'string');
     assert.ok(typeof refLinksRes.links.quotex === 'string');
+
+    // App config endpoint returns defaults (35 MB, botShortcutEnabled, appDownloadEnabled)
+    const appCfgRes = await fetch(`${base}/api/app-config`).then((r) => r.json());
+    assert.equal(appCfgRes.ok, true);
+    assert.equal(appCfgRes.config.appPackageSizeMb, 35);
+    assert.equal(appCfgRes.config.botShortcutEnabled, true);
+    assert.equal(appCfgRes.config.appDownloadEnabled, true);
+
+    // Admin can update app config and clear recent attempts
+    const updateCfgRes = await fetch(`${base}/api/admin/app-config`, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${okLoginRes.token}`,
+      },
+      body: JSON.stringify({
+        botShortcutEnabled: true,
+        appDownloadEnabled: true,
+        appPackageSizeMb: 35,
+        appVersion: '2.5.0',
+      }),
+    }).then((r) => r.json());
+    assert.equal(updateCfgRes.ok, true);
+    assert.equal(updateCfgRes.config.appVersion, '2.5.0');
+
+    await fetch(`${base}/api/admin/app-config`, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${okLoginRes.token}`,
+      },
+      body: JSON.stringify({
+        botShortcutEnabled: true,
+        appDownloadEnabled: true,
+        appPackageSizeMb: 35,
+        appVersion: '2.4.0',
+      }),
+    });
+
+    const clearRes = await fetch(`${base}/api/admin/attempts`, {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${okLoginRes.token}` },
+    }).then((r) => r.json());
+    assert.equal(clearRes.ok, true);
+    assert.deepEqual(clearRes.attempts, []);
   } finally {
     server.close();
     if (prevEmail === undefined) delete process.env.ADMIN_EMAIL;

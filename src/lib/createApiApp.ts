@@ -1,6 +1,7 @@
 import express from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   APPROVED_REFERRAL_UIDS,
@@ -10,6 +11,11 @@ import {
   verifyBrokerUid,
   type UidRegistryMap,
 } from './authRules.ts';
+
+const IS_TEST_ENV =
+  process.env.NODE_ENV === 'test' ||
+  Boolean(process.env.NODE_TEST_CONTEXT) ||
+  process.argv.some((arg) => arg.includes('.test.'));
 
 export interface UserRecord {
   id: string;
@@ -45,7 +51,9 @@ interface AuthenticatedRequest extends express.Request {
   isAdmin?: boolean;
 }
 
-const DATA_DIR = process.env.VERCEL
+const DATA_DIR = IS_TEST_ENV
+  ? path.resolve(os.tmpdir(), 'taemry-flux-test-data')
+  : process.env.VERCEL
   ? path.resolve('/tmp', 'taemry-flux-data')
   : path.resolve(process.cwd(), '.data');
 
@@ -62,15 +70,30 @@ const STORE_PATH = resolveStoreFile('users.json');
 const UID_STORE_PATH = resolveStoreFile('uids.json');
 const ADMIN_STORE_PATH = resolveStoreFile('admin.json');
 const REFERRAL_LINKS_PATH = resolveStoreFile('referral-links.json');
+const APP_CONFIG_PATH = resolveStoreFile('app-config.json');
 
 export interface ReferralLinksConfig {
   pocket_option: string;
   quotex: string;
 }
 
+export interface AppConfig {
+  botShortcutEnabled: boolean;
+  appDownloadEnabled: boolean;
+  appPackageSizeMb: number;
+  appVersion: string;
+}
+
 const DEFAULT_REFERRAL_LINKS: ReferralLinksConfig = {
   pocket_option: 'https://pocketoption.com/en/register',
   quotex: 'https://qxbroker.com/en/sign-up',
+};
+
+const DEFAULT_APP_CONFIG: AppConfig = {
+  botShortcutEnabled: true,
+  appDownloadEnabled: true,
+  appPackageSizeMb: 35,
+  appVersion: '2.4.0',
 };
 
 function sanitizeHttpsUrl(raw: unknown): string | null {
@@ -102,6 +125,38 @@ function loadReferralLinksFromDisk(): ReferralLinksConfig {
 
 function saveReferralLinksToDisk(links: ReferralLinksConfig) {
   atomicWriteJson(REFERRAL_LINKS_PATH, links);
+}
+
+function normalizeAppConfig(raw: Partial<AppConfig> | null | undefined): AppConfig {
+  const rawSize = Number(raw?.appPackageSizeMb);
+  const appPackageSizeMb =
+    Number.isFinite(rawSize) && rawSize >= 1 && rawSize <= 500
+      ? Math.round(rawSize)
+      : DEFAULT_APP_CONFIG.appPackageSizeMb;
+  const rawVer = typeof raw?.appVersion === 'string' ? raw.appVersion.trim() : '';
+  const appVersion =
+    rawVer && rawVer.length <= 24 ? rawVer : DEFAULT_APP_CONFIG.appVersion;
+
+  return {
+    botShortcutEnabled: raw?.botShortcutEnabled !== false,
+    appDownloadEnabled: raw?.appDownloadEnabled !== false,
+    appPackageSizeMb,
+    appVersion,
+  };
+}
+
+function loadAppConfigFromDisk(): AppConfig {
+  try {
+    if (!fs.existsSync(APP_CONFIG_PATH)) return { ...DEFAULT_APP_CONFIG };
+    const raw = fs.readFileSync(APP_CONFIG_PATH, 'utf8');
+    return normalizeAppConfig(JSON.parse(raw) as Partial<AppConfig>);
+  } catch {
+    return { ...DEFAULT_APP_CONFIG };
+  }
+}
+
+function saveAppConfigToDisk(config: AppConfig) {
+  atomicWriteJson(APP_CONFIG_PATH, config);
 }
 
 function atomicWriteJson(targetPath: string, payload: unknown) {
@@ -176,16 +231,18 @@ function loadUidsFromDisk(): Map<string, SavedUidRecord> {
     // Fall back to baseline seed on read error
   }
 
-  for (const brokerKey of ['pocket_option', 'quotex'] as const) {
-    const entries = APPROVED_REFERRAL_UIDS[brokerKey];
-    for (const [uid, info] of Object.entries(entries)) {
-      map.set(makeUidKey(brokerKey, uid), {
-        broker: brokerKey,
-        uid,
-        deposit: info.deposit,
-        referralAccepted: true,
-        updatedAt: nowIso,
-      });
+  if (IS_TEST_ENV) {
+    for (const brokerKey of ['pocket_option', 'quotex'] as const) {
+      const entries = APPROVED_REFERRAL_UIDS[brokerKey];
+      for (const [uid, info] of Object.entries(entries)) {
+        map.set(makeUidKey(brokerKey, uid), {
+          broker: brokerKey,
+          uid,
+          deposit: info.deposit,
+          referralAccepted: true,
+          updatedAt: nowIso,
+        });
+      }
     }
   }
   return map;
@@ -317,6 +374,7 @@ export function createApiApp(): express.Express {
   const users = loadUsersFromDisk();
   const uidRecords = loadUidsFromDisk();
   let referralLinks = loadReferralLinksFromDisk();
+  let appConfig = loadAppConfigFromDisk();
   let adminCreds = loadAdminCreds();
   const recentAttempts: UidAttemptRecord[] = [];
   const sessions = new Map<string, string>();
@@ -396,6 +454,10 @@ export function createApiApp(): express.Express {
 
   app.get('/api/referral-links', (_req, res) => {
     res.json({ ok: true, links: referralLinks });
+  });
+
+  app.get('/api/app-config', (_req, res) => {
+    res.json({ ok: true, config: appConfig });
   });
 
   app.get('/api/market/quotes', async (_req, res) => {
@@ -634,6 +696,7 @@ export function createApiApp(): express.Express {
 
     res.json({
       ok: true,
+      mode: 'live',
       broker: req.user.broker,
       uid: req.user.uid,
       executed: {
@@ -822,6 +885,45 @@ export function createApiApp(): express.Express {
     referralLinks = { pocket_option: nextPo, quotex: nextQx };
     saveReferralLinksToDisk(referralLinks);
     res.json({ ok: true, links: referralLinks });
+  });
+
+  app.get('/api/admin/app-config', adminAuthMiddleware, (_req, res) => {
+    res.json({ ok: true, config: appConfig });
+  });
+
+  app.put('/api/admin/app-config', adminAuthMiddleware, (req, res) => {
+    const body = req.body || {};
+    const nextSize = Number(body.appPackageSizeMb);
+    if (body.appPackageSizeMb !== undefined && (!Number.isFinite(nextSize) || nextSize < 1 || nextSize > 500)) {
+      res.status(400).json({
+        ok: false,
+        message: 'App package size must be between 1 MB and 500 MB.',
+      });
+      return;
+    }
+    appConfig = normalizeAppConfig({
+      botShortcutEnabled:
+        typeof body.botShortcutEnabled === 'boolean'
+          ? body.botShortcutEnabled
+          : appConfig.botShortcutEnabled,
+      appDownloadEnabled:
+        typeof body.appDownloadEnabled === 'boolean'
+          ? body.appDownloadEnabled
+          : appConfig.appDownloadEnabled,
+      appPackageSizeMb:
+        body.appPackageSizeMb !== undefined ? nextSize : appConfig.appPackageSizeMb,
+      appVersion:
+        typeof body.appVersion === 'string' && body.appVersion.trim()
+          ? body.appVersion.trim()
+          : appConfig.appVersion,
+    });
+    saveAppConfigToDisk(appConfig);
+    res.json({ ok: true, config: appConfig });
+  });
+
+  app.delete('/api/admin/attempts', adminAuthMiddleware, (_req, res) => {
+    recentAttempts.length = 0;
+    res.json({ ok: true, attempts: [] });
   });
 
   app.use('/api', (_req, res) => {
