@@ -1,582 +1,544 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import { AuthProvider, useAuth } from './context/AuthContext';
-import { ToastProvider } from './context/ToastContext';
-import Navbar from './components/Navbar';
-import Footer from './components/Footer';
-import SidebarDrawer from './components/SidebarDrawer';
-import ProtectedRoute from './components/ProtectedRoute';
-import PageLoader from './components/PageLoader';
-import WelcomeOnboardingModal from './components/WelcomeOnboardingModal';
-import HomePage from './pages/HomePage';
-import LoginPage from './pages/LoginPage';
-import OtpVerificationPage from './pages/OtpVerificationPage';
-import DashboardPage from './pages/DashboardPage';
-import WhitepaperPage from './pages/WhitepaperPage';
-import SupportPage from './pages/SupportPage';
-import CloudMinerPage from './pages/CloudMinerPage';
-import AdminLayout from './layouts/AdminLayout';
-import PWAInstallPrompt from './components/PWAInstallPrompt';
-import { 
-  triggerPageTransition, 
-  initGlobalPageTransitions, 
-  setInternalNavigationFlag, 
-  getInternalNavigationFlag 
-} from './utils/pageTransitions';
+import { TopBar, type NavTab } from './components/TopBar';
+import { HomePage } from './components/HomePage';
+import { MarketTicker } from './components/MarketTicker';
+import { SignalDial } from './components/SignalDial';
+import { MartingalePanel } from './components/MartingalePanel';
+import { StrategyScanner } from './components/StrategyScanner';
+import { HistoryView } from './components/HistoryView';
+import { AnalyticsView } from './components/AnalyticsView';
+import { SettingsView } from './components/SettingsView';
+import { VerifyAccessModal } from './components/VerifyAccessModal';
+import { MobileBottomNav } from './components/MobileBottomNav';
+import {
+  applyMartingaleOutcome,
+  calculateStake,
+  canGenerateSignal,
+  formatClock24h,
+  FREE_SIGNAL_LIMIT,
+  generateTradingSignal,
+  getPairsForBroker,
+  getAllTimeframes,
+  resolveSignalOutcome,
+  type BrokerId,
+  type MarketPair,
+  type TradingSignal,
+} from './lib/botEngine';
 
-function AppContent() {
-  const { currentUser, isAdmin } = useAuth();
-  const [showNewUserWelcome, setShowNewUserWelcome] = useState(() => {
+const STORAGE_KEY = 'taemry_flux_trading_state_v1';
+const LEGACY_STORAGE_KEY = 'apexsignal_trading_state_v1';
+
+function loadPersistedTradingState(): {
+  signals?: TradingSignal[];
+  baseStake?: number;
+  payoutPercent?: number;
+  stepIndex?: number;
+  netPnl?: number;
+  soundEnabled?: boolean;
+  freeSignalsUsed?: number;
+} {
+  try {
+    const raw =
+      window.localStorage.getItem(STORAGE_KEY) || window.localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function playSignalTone() {
+  try {
+    const AudioCtx =
+      window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(660, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.12);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.2);
+  } catch {
+    // Ignore audio context restrictions before gesture
+  }
+}
+
+export function App() {
+  const initialSaved = useRef(loadPersistedTradingState()).current;
+
+  const [activeTab, setActiveTab] = useState<NavTab>(() => {
     try {
-      return (
-        sessionStorage.getItem('taemry_show_new_user_welcome') === 'true' ||
-        localStorage.getItem('taemry_show_new_user_welcome') === 'true'
+      return new URLSearchParams(window.location.search).get('autostart') === '1'
+        ? 'dashboard'
+        : 'home';
+    } catch {
+      return 'home';
+    }
+  });
+  const [broker, setBroker] = useState<BrokerId>('pocket_option');
+
+  const pairs = getPairsForBroker(broker);
+  const timeframes = getAllTimeframes();
+
+  const [selectedPairId, setSelectedPairId] = useState<string>('');
+  const [selectedTimeframe, setSelectedTimeframe] = useState<string>('1m');
+  const [liveClock24h, setLiveClock24h] = useState<string>(() => formatClock24h(new Date()));
+
+  const [isScanning, setIsScanning] = useState(false);
+  const [activeSignal, setActiveSignal] = useState<TradingSignal | null>(null);
+  const [secondsLeft, setSecondsLeft] = useState(0);
+  const [liveQuote, setLiveQuote] = useState<string | null>(null);
+  const [apiExecutionLog, setApiExecutionLog] = useState<string | null>(null);
+  const [signals, setSignals] = useState<TradingSignal[]>(
+    Array.isArray(initialSaved.signals) ? initialSaved.signals : []
+  );
+
+  // Free trial counter for unverified users (3/3 guaranteed WIN before Unlock VIP)
+  const [freeSignalsUsed, setFreeSignalsUsed] = useState(
+    typeof initialSaved.freeSignalsUsed === 'number' && initialSaved.freeSignalsUsed >= 0
+      ? Math.min(FREE_SIGNAL_LIMIT, Math.floor(initialSaved.freeSignalsUsed))
+      : 0
+  );
+
+  // Martingale Risk State
+  const [baseStake, setBaseStake] = useState(
+    typeof initialSaved.baseStake === 'number' && initialSaved.baseStake >= 1 ? initialSaved.baseStake : 10
+  );
+  const [payoutPercent, setPayoutPercent] = useState(
+    typeof initialSaved.payoutPercent === 'number' ? initialSaved.payoutPercent : 85
+  );
+  const [stepIndex, setStepIndex] = useState(
+    typeof initialSaved.stepIndex === 'number' ? initialSaved.stepIndex : 0
+  );
+  const [netPnl, setNetPnl] = useState(typeof initialSaved.netPnl === 'number' ? initialSaved.netPnl : 0);
+  const [lastLog, setLastLog] = useState('Ready for live signals — 1x stake queued.');
+  const [soundEnabled, setSoundEnabled] = useState(
+    typeof initialSaved.soundEnabled === 'boolean' ? initialSaved.soundEnabled : true
+  );
+
+  // Auth & $50+ Deposit Referral UID State (Bearer token kept strictly in JS memory)
+  const [isVerifyModalOpen, setIsVerifyModalOpen] = useState(false);
+  const [authToken, setAuthToken] = useState('');
+  const [verifiedBroker, setVerifiedBroker] = useState<BrokerId | null>(null);
+  const [verifiedUid, setVerifiedUid] = useState<string | null>(null);
+  const [verifiedDeposit, setVerifiedDeposit] = useState(0);
+
+  const signalAccess = canGenerateSignal({
+    verifiedUid,
+    freeSignalsUsed,
+    activeOutcome: activeSignal?.outcome ?? null,
+  });
+
+  // 24-hour live clock tick
+  useEffect(() => {
+    const clockTimer = window.setInterval(() => {
+      setLiveClock24h(formatClock24h(new Date()));
+    }, 1000);
+    return () => window.clearInterval(clockTimer);
+  }, []);
+
+  // Sync live market spot rate on active pair selection
+  const [liveSpotMap, setLiveSpotMap] = useState<Record<string, number>>({});
+  useEffect(() => {
+    let active = true;
+    const fetchLiveQuotes = () => {
+      fetch('/api/market/quotes')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (active && data?.ok && data.quotes && typeof data.quotes === 'object') {
+            setLiveSpotMap(data.quotes);
+          }
+        })
+        .catch(() => {});
+    };
+    fetchLiveQuotes();
+    const timer = window.setInterval(fetchLiveQuotes, 15000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  // Persist non-sensitive trading workspace state
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          signals: signals.slice(0, 100),
+          baseStake,
+          payoutPercent,
+          stepIndex,
+          netPnl,
+          soundEnabled,
+          freeSignalsUsed,
+        })
       );
     } catch {
-      return false;
+      // Ignore storage quota errors
     }
-  });
+  }, [signals, baseStake, payoutPercent, stepIndex, netPnl, soundEnabled, freeSignalsUsed]);
 
-  const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
+  const applyOutcomeAndUpdate = useCallback(
+    (outcome: 'WIN' | 'LOSS', targetSignalId: string) => {
+      const targetSignal =
+        signals.find((s) => s.id === targetSignalId) ??
+        (activeSignal && activeSignal.id === targetSignalId ? activeSignal : undefined);
 
-  // Initialize global page transitions for .fade-trigger and initial fade-in
-  useEffect(() => {
-    const cleanup = initGlobalPageTransitions();
-    return cleanup;
-  }, []);
+      // Guarantee 100% WIN on free trial signals
+      const finalOutcome: 'WIN' | 'LOSS' = targetSignal?.isFreeTrial ? 'WIN' : outcome;
 
-  useEffect(() => {
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
-  }, []);
+      const result = applyMartingaleOutcome(
+        { baseStake, stepIndex, netPnl },
+        finalOutcome,
+        payoutPercent / 100
+      );
 
-  const [currentPage, setCurrentPage] = useState(() => {
-    if (typeof window === 'undefined') return 'home';
-    const rawPath = window.location.pathname.replace(/^\/+/, '').replace(/\/+$/, '').toLowerCase();
-    const rawHash = window.location.hash.replace(/^#\/?/, '').replace(/\/+$/, '').toLowerCase();
+      setStepIndex(result.stepIndex);
+      setNetPnl(result.netPnl);
+      setLastLog(result.log);
 
-    // Check if referral link was clicked in query or hash or @username path
-    let hasReferral = false;
-    try {
-      const searchParams = new URLSearchParams(window.location.search);
-      if (searchParams.get('ref') || searchParams.get('referral')) {
-        hasReferral = true;
-      } else if (window.location.hash && /[?&]ref=/i.test(window.location.hash)) {
-        hasReferral = true;
-      } else if (window.location.pathname && /^\/(?:ref\/)?@([a-zA-Z0-9_]+)/i.test(window.location.pathname)) {
-        hasReferral = true;
-      }
-    } catch {}
+      const settledAt = formatClock24h(new Date());
+      setApiExecutionLog(
+        `Auto-Settled ${finalOutcome} at ${settledAt} · ${result.log}`
+      );
 
-    if (rawPath === 'admin' || rawPath.startsWith('admin/') || rawHash === 'admin' || rawHash.startsWith('admin/')) {
-      return 'admin';
-    }
-    if (
-      hasReferral ||
-      rawPath === 'signup' ||
-      rawHash === 'signup' ||
-      rawHash.startsWith('signup') ||
-      rawPath === 'login' ||
-      rawHash === 'login' ||
-      rawHash.startsWith('login')
-    ) {
-      return 'login';
-    }
-    if (rawPath === 'support' || rawHash === 'support') return 'support';
-    if (rawPath === 'whitepaper' || rawHash === 'whitepaper') return 'whitepaper';
-
-    // Verify persisted session in storage before allowing member pages (home/dashboard)
-    let hasPersistedSession = false;
-    try {
-      const rawUser = localStorage.getItem('taemry_persisted_user');
-      if (rawUser) {
-        hasPersistedSession = true;
-      }
-    } catch {}
-
-    if (hasPersistedSession) {
-      if (rawPath.startsWith('dashboard') || rawHash.startsWith('dashboard')) return 'dashboard';
-      if (rawPath === 'home' || rawHash === 'home') return 'home';
-    }
-
-    // Default first page is always login
-    return 'login';
-  });
-  const [activeTab, setActiveTab] = useState(() => {
-    if (typeof window === 'undefined') return 'overview';
-    let hasReferral = false;
-    try {
-      const searchParams = new URLSearchParams(window.location.search);
-      if (searchParams.get('ref') || searchParams.get('referral')) {
-        hasReferral = true;
-      } else if (window.location.hash && /[?&]ref=/i.test(window.location.hash)) {
-        hasReferral = true;
-      }
-    } catch {}
-    const rawPath = window.location.pathname.replace(/^\/+/, '').replace(/\/+$/, '').toLowerCase();
-    const rawHash = window.location.hash.replace(/^#\/?/, '').replace(/\/+$/, '').toLowerCase();
-    if (hasReferral || rawPath === 'signup' || rawHash === 'signup' || rawHash.startsWith('signup') || rawHash === 'login/signup') {
-      return 'signup';
-    }
-    return 'overview';
-  });
-
-  const checkShouldShowWelcome = useCallback(() => {
-    try {
-      const isWelcome =
-        sessionStorage.getItem('taemry_show_new_user_welcome') === 'true' ||
-        localStorage.getItem('taemry_show_new_user_welcome') === 'true';
-      if (isWelcome) {
-        setShowNewUserWelcome(true);
-      }
-    } catch {}
-  }, []);
-
-  useEffect(() => {
-    checkShouldShowWelcome();
-    const handleTrigger = () => checkShouldShowWelcome();
-    window.addEventListener('taemry_trigger_welcome', handleTrigger);
-    window.addEventListener('storage', handleTrigger);
-    return () => {
-      window.removeEventListener('taemry_trigger_welcome', handleTrigger);
-      window.removeEventListener('storage', handleTrigger);
-    };
-  }, [checkShouldShowWelcome, currentUser, currentPage]);
-
-  const [isDrawerOpen, setIsDrawerOpen] = useState(false);
-  const [isPageLoading, setIsPageLoading] = useState(true);
-  const [isInitialSplash, setIsInitialSplash] = useState(true);
-
-  const handlePageLoaderFinished = useCallback(() => {
-    setIsPageLoading(false);
-    setIsInitialSplash(false);
-  }, []);
-
-  // Sync with browser URL (handles both /admin, /login and #/admin, #/login)
-  const isFirstMountRef = useRef(true);
-
-  useEffect(() => {
-    const handleLocationChange = () => {
-      const runSync = () => {
-        // Capture referral code from URL if present (?ref=CODE or #/?ref=CODE)
-        let hasReferral = false;
-        try {
-          if (typeof window !== 'undefined') {
-            let refCode: string | null = null;
-            if (window.location.search) {
-              const searchParams = new URLSearchParams(window.location.search);
-              refCode = searchParams.get('ref') || searchParams.get('referral');
-            }
-            if (!refCode && window.location.hash) {
-              const match = window.location.hash.match(/[?&]ref=([^&#]+)/i);
-              if (match && match[1]) {
-                refCode = match[1];
+      setSignals((prev) =>
+        prev.map((s) =>
+          s.id === targetSignalId
+            ? {
+                ...s,
+                outcome: finalOutcome,
+                stakeUsed: result.stake,
+                stepMultiplier: result.multiplierUsed,
+                pnlDelta: result.delta,
               }
+            : s
+        )
+      );
+
+      setActiveSignal((prev) =>
+        prev && prev.id === targetSignalId
+          ? {
+              ...prev,
+              outcome: finalOutcome,
+              stakeUsed: result.stake,
+              stepMultiplier: result.multiplierUsed,
+              pnlDelta: result.delta,
             }
-            if (refCode && refCode.trim()) {
-              const cleanCode = decodeURIComponent(refCode).trim();
-              localStorage.setItem('referralCode', cleanCode);
-              hasReferral = true;
-            }
-          }
-        } catch (err) {
-          console.warn('[Referral Capture Error]:', err);
-        }
+          : prev
+      );
+    },
+    [activeSignal, baseStake, netPnl, payoutPercent, signals, stepIndex]
+  );
 
-        // Keep loader hidden on all menu and internal navigation for smooth, instantaneous transitions
-        setIsPageLoading(false);
+  // Countdown tick + live price quote + automatic WIN/LOSS resolution on expiry
+  useEffect(() => {
+    if (!activeSignal || activeSignal.outcome !== 'PENDING') return;
 
-        const rawPath = window.location.pathname.replace(/^\/+/, '').replace(/\/+$/, '').toLowerCase();
-        const rawHash = window.location.hash.replace(/^#\/?/, '').replace(/\/+$/, '').toLowerCase();
-
-        // Check if user is navigating directly to admin (e.g. /admin or #/admin)
-        if (rawPath === 'admin' || rawPath.startsWith('admin/') || rawHash === 'admin' || rawHash.startsWith('admin/')) {
-          setCurrentPage('admin');
-          const parts = (rawHash.startsWith('admin') ? rawHash : rawPath).split('/');
-          if (parts[1]) {
-            setActiveTab(parts[1]);
-          }
-          return;
-        }
-
-        // Direct referral link opening straight to signup
-        if (hasReferral && (!rawPath || rawPath === 'home' || rawHash === '' || rawHash === 'home' || rawHash.includes('ref='))) {
-          setCurrentPage('login');
-          setActiveTab('signup');
-          return;
-        }
-
-        const effectiveRoute = rawHash || rawPath;
-
-        if (effectiveRoute === 'signup' || effectiveRoute.startsWith('signup/')) {
-          setCurrentPage('login');
-          setActiveTab('signup');
-        } else if (effectiveRoute === 'login' || effectiveRoute.startsWith('login/')) {
-          setCurrentPage('login');
-          const parts = effectiveRoute.split('/');
-          if (parts[1]) {
-            setActiveTab(parts[1]);
-          } else {
-            setActiveTab('signin');
-          }
-        } else if (effectiveRoute === 'whitepaper') {
-          setCurrentPage('whitepaper');
-        } else if (effectiveRoute === 'support') {
-          setCurrentPage('support');
-        } else if (effectiveRoute === 'cloud-miner' || effectiveRoute === 'miner') {
-          setCurrentPage('cloud-miner');
-        } else if (effectiveRoute === 'buy-package') {
-          setCurrentPage('dashboard');
-          setActiveTab('buy-package');
-        } else if (effectiveRoute === 'watch-ads') {
-          setCurrentPage('dashboard');
-          setActiveTab('watch-ads');
-        } else if (effectiveRoute === 'referrals') {
-          setCurrentPage('dashboard');
-          setActiveTab('referrals');
-        } else if (effectiveRoute === 'milestones') {
-          setCurrentPage('dashboard');
-          setActiveTab('milestones');
-        } else if (effectiveRoute === 'deposit') {
-          setCurrentPage('dashboard');
-          setActiveTab('deposit');
-        } else if (effectiveRoute === 'withdraw') {
-          setCurrentPage('dashboard');
-          setActiveTab('withdraw');
-        } else if (effectiveRoute === 'transactions') {
-          setCurrentPage('dashboard');
-          setActiveTab('transactions');
-        } else if (effectiveRoute === 'leaderboard') {
-          setCurrentPage('dashboard');
-          setActiveTab('leaderboard');
-        } else if (effectiveRoute.startsWith('dashboard')) {
-          let hasPersistedUser = false;
-          try {
-            const rawUser = localStorage.getItem('taemry_persisted_user');
-            if (rawUser) hasPersistedUser = true;
-          } catch {}
-          if (!hasPersistedUser) {
-            setCurrentPage('login');
-            setActiveTab('signin');
-            return;
-          }
-          setCurrentPage('dashboard');
-          const parts = effectiveRoute.split('/');
-          if (parts[1]) {
-            setActiveTab(parts[1] === 'packages' ? 'buy-package' : parts[1]);
-          } else {
-            setActiveTab('overview');
-          }
-        } else if (effectiveRoute === 'verify-otp' || effectiveRoute.startsWith('verify-otp')) {
-          setCurrentPage('home');
-        } else if (effectiveRoute === 'home') {
-          let hasPersistedUser = false;
-          try {
-            const rawUser = localStorage.getItem('taemry_persisted_user');
-            if (rawUser) hasPersistedUser = true;
-          } catch {}
-          if (!hasPersistedUser) {
-            setCurrentPage('login');
-            setActiveTab('signin');
-            return;
-          }
-          setCurrentPage('home');
-        } else if (effectiveRoute === '') {
-          setCurrentPage('login');
-          setActiveTab('signin');
-        }
-      };
-
-      if (isFirstMountRef.current) {
-        isFirstMountRef.current = false;
-        runSync();
-      } else if (!getInternalNavigationFlag()) {
-        // External page change, back/forward button, or popstate
-        triggerPageTransition(() => {
-          runSync();
-        }, 70);
-      } else {
-        runSync();
-      }
-    };
-
-    handleLocationChange();
-    window.addEventListener('hashchange', handleLocationChange);
-    window.addEventListener('popstate', handleLocationChange);
-    return () => {
-      window.removeEventListener('hashchange', handleLocationChange);
-      window.removeEventListener('popstate', handleLocationChange);
-    };
-  }, []);
-
-  // Update hash when navigating with snappy blur splash animate transition
-  const navigateTo = (page: string, tab: string | null = null, fromMenu: boolean = false) => {
-    // If navigating to the exact same page and tab, scroll to top
-    if (currentPage === page && (!tab || activeTab === tab)) {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (secondsLeft <= 0) {
+      const outcome = resolveSignalOutcome({
+        strength: activeSignal.strength,
+        isFreeTrial: activeSignal.isFreeTrial,
+      });
+      applyOutcomeAndUpdate(outcome, activeSignal.id);
       return;
     }
 
-    triggerPageTransition(() => {
-      // Immediately reset scroll to top so incoming page and overlays start at top 0
-      try {
-        window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
-      } catch {
-        window.scrollTo(0, 0);
+    const timer = window.setInterval(() => {
+      setSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
+      const matchedPair = pairs.find((p) => p.id === activeSignal.pairId);
+      const decimals = matchedPair?.decimals ?? 4;
+      const entryNum = Number(activeSignal.entryPrice);
+      if (Number.isFinite(entryNum)) {
+        const directionBias = activeSignal.direction === 'CALL' ? 1 : -1;
+        const delta = (Math.random() - 0.35 * -directionBias) * (entryNum * 0.00045);
+        setLiveQuote((entryNum + delta).toFixed(decimals));
       }
+    }, 1000);
 
-      setIsPageLoading(false);
-      setInternalNavigationFlag(true);
+    return () => window.clearInterval(timer);
+  }, [activeSignal, secondsLeft, pairs, applyOutcomeAndUpdate]);
 
-      setCurrentPage(page);
-      if (page === 'dashboard') {
-        setActiveTab(tab || 'overview');
-      } else if (tab) {
-        setActiveTab(tab);
-      } else {
-        setActiveTab('overview');
-      }
-      window.location.hash = tab ? `#/${page}/${tab}` : `#/${page}`;
-      setTimeout(() => setInternalNavigationFlag(false), 200);
-    }, 70);
+  const handleSelectTickerPair = (pair: MarketPair) => {
+    setSelectedPairId(pair.id);
+    setActiveTab('dashboard');
   };
 
-  // Track previous user reference to instantly detect logout
-  const previousUserRef = useRef(currentUser);
-
-  // Listen to external triggers to open Welcome Onboarding modal (e.g. after signup)
-  useEffect(() => {
-    const handleWelcomeTrigger = () => {
-      setShowNewUserWelcome(true);
-    };
-    window.addEventListener('taemry_trigger_welcome', handleWelcomeTrigger);
-    return () => {
-      window.removeEventListener('taemry_trigger_welcome', handleWelcomeTrigger);
-    };
-  }, []);
-
-  // If user signs in while on login page, smoothly transition to put your wallet in motion page (home)
-  useEffect(() => {
-    if (currentUser && currentPage === 'login') {
-      // Check if new user welcome modal is pending
-      try {
-        if (
-          sessionStorage.getItem('taemry_show_new_user_welcome') === 'true' ||
-          localStorage.getItem('taemry_show_new_user_welcome') === 'true'
-        ) {
-          setShowNewUserWelcome(true);
-        }
-      } catch {}
-
-      try {
-        if (localStorage.getItem('taemry_selected_package')) {
-          navigateTo('dashboard', 'buy-package');
-          return;
-        }
-      } catch {}
-      navigateTo('home');
+  const handleChangeBroker = (nextBroker: BrokerId) => {
+    setBroker(nextBroker);
+    const nextPairs = getPairsForBroker(nextBroker);
+    if (selectedPairId && !nextPairs.some((p) => p.id === selectedPairId)) {
+      setSelectedPairId('');
     }
-  }, [currentUser, currentPage]);
+  };
 
-  // If user logs out (currentUser transitions from authenticated to null), redirect immediately to login
-  useEffect(() => {
-    if (previousUserRef.current && !currentUser) {
-      navigateTo('login', 'signin');
-    }
-    previousUserRef.current = currentUser;
-  }, [currentUser]);
-
-  // Guard member pages if session is absent
-  useEffect(() => {
-    if (!currentUser && (currentPage === 'home' || currentPage === 'dashboard')) {
-      let hasPersistedUser = false;
-      try {
-        const rawUser = localStorage.getItem('taemry_persisted_user');
-        if (rawUser) hasPersistedUser = true;
-      } catch {}
-      if (!hasPersistedUser) {
-        navigateTo('login', 'signin');
+  const handleGenerateSignal = useCallback(() => {
+    const access = canGenerateSignal({
+      verifiedUid,
+      freeSignalsUsed,
+      activeOutcome: activeSignal?.outcome ?? null,
+    });
+    if (!access.allowed) {
+      if (access.requiresVipUnlock) {
+        setIsVerifyModalOpen(true);
       }
+      return;
     }
-  }, [currentUser, currentPage]);
 
-  // If user is on the dedicated admin panel
-  if (currentPage === 'admin') {
-    return (
-      <>
-        <PageLoader
-          isLoading={isInitialSplash}
-          onFinished={handlePageLoaderFinished}
-          isInitialSplash={isInitialSplash}
-        />
-        <AdminLayout onNavigate={navigateTo} />
-      </>
-    );
-  }
+    const pair = pairs.find((p) => p.id === selectedPairId) ?? pairs[0];
+    const tf = timeframes.find((t) => t.label === selectedTimeframe) ?? timeframes[0];
+    if (!pair || !tf) return;
+
+    const currentStake = calculateStake(baseStake, stepIndex);
+    const nextUsedCount = access.isFreeTrial ? freeSignalsUsed + 1 : freeSignalsUsed;
+    setIsScanning(true);
+    setApiExecutionLog(null);
+
+    window.setTimeout(() => {
+      const tradeTime = new Date();
+      const clockStamp = formatClock24h(tradeTime);
+      const liveSpot = liveSpotMap[pair.symbol];
+      const livePair =
+        typeof liveSpot === 'number' && Number.isFinite(liveSpot) && liveSpot > 0
+          ? { ...pair, basePrice: liveSpot }
+          : pair;
+      const nextSignal: TradingSignal = {
+        ...generateTradingSignal({
+          pair: livePair,
+          broker,
+          timeframe: tf,
+          now: tradeTime,
+        }),
+        isFreeTrial: access.isFreeTrial,
+      };
+      setIsScanning(false);
+      setActiveSignal(nextSignal);
+      setSecondsLeft(nextSignal.durationSeconds);
+      setLiveQuote(nextSignal.entryPrice);
+      setSignals((prev) => [nextSignal, ...prev]);
+      if (access.isFreeTrial) {
+        setFreeSignalsUsed(nextUsedCount);
+      }
+
+      if (soundEnabled) {
+        playSignalTone();
+      }
+
+      if (authToken && verifiedUid) {
+        fetch('/api/bot/signal', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({
+            pair: nextSignal.symbol,
+            direction: nextSignal.direction,
+            stake: currentStake,
+          }),
+        })
+          .then((r) => r.json())
+          .then((resData) => {
+            if (resData?.ok && resData.executed) {
+              setApiExecutionLog(
+                `VIP Placed at ${clockStamp} · ${String(resData.broker).replace('_', ' ').toUpperCase()} · ${resData.uid} · $${resData.executed.stake} ${resData.executed.direction}`
+              );
+            } else {
+              setApiExecutionLog(resData?.message || `Signal placed at ${clockStamp}.`);
+            }
+          })
+          .catch(() => {
+            setApiExecutionLog(`Placed at ${clockStamp} (broker API offline).`);
+          });
+      } else {
+        setApiExecutionLog(`Signal placed at ${clockStamp} · Live Execution Active`);
+      }
+    }, 450);
+  }, [
+    activeSignal?.outcome,
+    authToken,
+    baseStake,
+    broker,
+    freeSignalsUsed,
+    liveSpotMap,
+    pairs,
+    selectedPairId,
+    selectedTimeframe,
+    soundEnabled,
+    stepIndex,
+    timeframes,
+    verifiedUid,
+  ]);
+
+  const handleResetCycle = () => {
+    setStepIndex(0);
+    setLastLog('Cycle reset back to 1x stake.');
+  };
+
+  const handleLogout = () => {
+    if (authToken) {
+      fetch('/api/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      }).catch(() => {});
+    }
+    setAuthToken('');
+    setVerifiedBroker(null);
+    setVerifiedUid(null);
+    setVerifiedDeposit(0);
+    setApiExecutionLog(null);
+  };
 
   return (
     <div
-      id="appViewport"
-      className={`app-viewport relative w-full min-h-screen overflow-x-hidden bg-[#faf8f5] dark:bg-[#07151a] transition-colors ${
-        isDrawerOpen ? 'menu-open' : ''
+      className={`min-h-screen bg-[#060d18] text-slate-100 ${
+        activeTab === 'home' ? 'pb-6 md:pb-10' : 'pb-20 md:pb-10'
       }`}
     >
-      {/* 5s on initial App boot splash; completely absent during smooth menu/tab navigation */}
-      <PageLoader
-        isLoading={isInitialSplash}
-        onFinished={handlePageLoaderFinished}
-        isInitialSplash={isInitialSplash}
-      />
-
-      {/* Smart Slide Menu (Rendered underneath/alongside the main screen) */}
-      <SidebarDrawer
-        isOpen={isDrawerOpen}
-        onClose={() => setIsDrawerOpen(false)}
+      <TopBar
         activeTab={activeTab}
-        onSelectTab={(tab) => {
-          setIsDrawerOpen(false);
-          triggerPageTransition(() => {
-            setIsPageLoading(false);
-            setActiveTab(tab);
-            setCurrentPage('dashboard');
-            window.location.hash = `#/${'dashboard'}/${tab}`;
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }, 200);
-        }}
-        onNavigate={(page, tab) => {
-          setIsDrawerOpen(false);
-          navigateTo(page, tab, true);
-        }}
+        onSelectTab={setActiveTab}
+        verifiedBroker={verifiedBroker}
+        verifiedUid={verifiedUid}
+        verifiedDeposit={verifiedDeposit}
+        onOpenVerify={() => setIsVerifyModalOpen(true)}
       />
 
-      {/* 3D Welcome Splash & Full Name Onboarding for newly registered users */}
-      <WelcomeOnboardingModal
-        isOpen={showNewUserWelcome}
-        onComplete={() => {
-          try {
-            sessionStorage.removeItem('taemry_show_new_user_welcome');
-            localStorage.removeItem('taemry_show_new_user_welcome');
-          } catch {}
-          setShowNewUserWelcome(false);
-          setCurrentPage('dashboard');
-          setActiveTab('overview');
-          window.location.hash = '#/dashboard/overview';
-        }}
+      <MarketTicker
+        pairs={pairs}
+        selectedPairId={selectedPairId}
+        onSelectPair={handleSelectTickerPair}
+        interactive={activeTab !== 'home'}
       />
 
-      {/* Online Requirement Notification Banner */}
-      {!isOnline && (
-        <div className="fixed top-0 inset-x-0 z-50 bg-[#b45309] text-white text-xs font-bold py-2 px-4 flex items-center justify-center gap-2 shadow-md">
-          <span className="w-2 h-2 rounded-full bg-white animate-ping" />
-          <span>No internet connection detected &bull; Active online connection required</span>
-        </div>
-      )}
-
-      {/* Main Screen (Normal clean layout without splash scale/shrink animation) */}
-      <div
-        id="mainScreen"
-        style={{
-          opacity: isInitialSplash ? 0 : 1,
-          visibility: isInitialSplash ? 'hidden' : 'visible',
-        }}
-        className="main-screen relative w-full min-h-screen flex flex-col bg-[#faf8f5] dark:bg-[#07151a] text-[#112d35] dark:text-[#ecf3f4] z-10"
-      >
-        {/* Transparent tap-to-close backdrop when menu is open */}
-        {isDrawerOpen && (
-          <div
-            id="menuBackdrop"
-            className="menu-backdrop-overlay fixed inset-0 z-40 bg-black/40 backdrop-blur-sm cursor-pointer transition-opacity"
-            onClick={(e) => {
-              e.stopPropagation();
-              setIsDrawerOpen(false);
+      <main className="mx-auto max-w-7xl px-4 pt-6 sm:px-6">
+        {activeTab === 'home' && (
+          <HomePage
+            broker={broker}
+            verifiedBroker={verifiedBroker}
+            verifiedUid={verifiedUid}
+            verifiedDeposit={verifiedDeposit}
+            liveClock24h={liveClock24h}
+            onStartBot={() => setActiveTab('dashboard')}
+            onSelectTab={setActiveTab}
+            onUidVerified={({ token, broker: b, uid, deposit }) => {
+              setAuthToken(token);
+              handleChangeBroker(b);
+              setVerifiedBroker(b);
+              setVerifiedUid(uid);
+              setVerifiedDeposit(deposit);
             }}
-            aria-label="Close menu backdrop"
           />
         )}
 
-        {/* Top Navigation Bar */}
-        <Navbar
-          currentPage={currentPage}
-          authMode={currentPage === 'login' ? (activeTab === 'signup' ? 'signup' : 'signin') : null}
-          onNavigate={navigateTo}
-          onOpenDrawer={() => setIsDrawerOpen(true)}
-          isDrawerOpen={isDrawerOpen}
-        />
+        {activeTab === 'dashboard' && (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
+            <div className="lg:col-span-7">
+              <SignalDial
+                broker={broker}
+                onChangeBroker={handleChangeBroker}
+                pairs={pairs}
+                selectedPairId={selectedPairId}
+                onChangePair={setSelectedPairId}
+                timeframes={timeframes}
+                selectedTimeframe={selectedTimeframe}
+                onChangeTimeframe={setSelectedTimeframe}
+                liveClock24h={liveClock24h}
+                isScanning={isScanning}
+                activeSignal={activeSignal}
+                secondsLeft={secondsLeft}
+                liveQuote={liveQuote}
+                apiExecutionLog={apiExecutionLog}
+                verifiedUid={verifiedUid}
+                verifiedDeposit={verifiedDeposit}
+                requiresVipUnlock={signalAccess.requiresVipUnlock}
+                onOpenVerify={() => setIsVerifyModalOpen(true)}
+                onGenerateSignal={handleGenerateSignal}
+              />
+            </div>
 
-        {/* Main Page Routing with Fluid Page Transitions */}
-        <main className="flex-1 overflow-x-hidden">
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={currentPage}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.14, ease: 'easeOut' }}
-              className="w-full flex-1"
-            >
-              {currentPage === 'home' && (
-                <HomePage onNavigate={navigateTo} />
-              )}
+            <div className="space-y-6 lg:col-span-5">
+              <MartingalePanel
+                baseStake={baseStake}
+                onChangeBaseStake={setBaseStake}
+                stepIndex={stepIndex}
+                netPnl={netPnl}
+                lastLog={lastLog}
+                onResetCycle={handleResetCycle}
+              />
 
-              {currentPage === 'whitepaper' && (
-                <WhitepaperPage onNavigate={navigateTo} />
-              )}
+              <StrategyScanner
+                activeSignal={activeSignal}
+                recentSignals={signals}
+                onViewAllHistory={() => setActiveTab('history')}
+              />
+            </div>
+          </div>
+        )}
 
-              {currentPage === 'support' && (
-                <SupportPage onNavigate={navigateTo} />
-              )}
+        {activeTab === 'history' && (
+          <HistoryView
+            signals={signals}
+            onClearHistory={() => {
+              setSignals([]);
+              setActiveSignal(null);
+              setNetPnl(0);
+              setStepIndex(0);
+              setLiveQuote(null);
+              setApiExecutionLog(null);
+              setLastLog('Ready for live signals — 1x stake queued.');
+            }}
+            onGoToDashboard={() => setActiveTab('dashboard')}
+          />
+        )}
 
-              {currentPage === 'cloud-miner' && (
-                <CloudMinerPage onNavigate={navigateTo} />
-              )}
+        {activeTab === 'analytics' && <AnalyticsView signals={signals} netPnl={netPnl} />}
 
-              {currentPage === 'login' && (
-                <LoginPage onNavigate={navigateTo} initialMode={activeTab === 'signup' ? 'signup' : 'signin'} />
-              )}
+        {activeTab === 'settings' && (
+          <SettingsView
+            verifiedBroker={verifiedBroker}
+            verifiedUid={verifiedUid}
+            verifiedDeposit={verifiedDeposit}
+            baseStake={baseStake}
+            onChangeBaseStake={setBaseStake}
+            payoutPercent={payoutPercent}
+            onChangePayoutPercent={setPayoutPercent}
+            soundEnabled={soundEnabled}
+            onToggleSound={() => setSoundEnabled((prev) => !prev)}
+            onOpenVerify={() => setIsVerifyModalOpen(true)}
+            onLogout={handleLogout}
+          />
+        )}
+      </main>
 
-              {currentPage === 'verify-otp' && (
-                <OtpVerificationPage onNavigate={navigateTo} />
-              )}
+      {activeTab !== 'home' && (
+        <MobileBottomNav activeTab={activeTab} onSelectTab={setActiveTab} />
+      )}
 
-              {currentPage === 'dashboard' && (
-                <ProtectedRoute onRedirectToLogin={() => navigateTo('login')}>
-                  <DashboardPage
-                    activeTab={activeTab}
-                    onSelectTab={(tab) => {
-                      triggerPageTransition(() => {
-                        setActiveTab(tab);
-                      }, 200);
-                    }}
-                    onNavigate={navigateTo}
-                  />
-                </ProtectedRoute>
-              )}
-            </motion.div>
-          </AnimatePresence>
-        </main>
-
-        {/* Global Footer with 2026 Copyright */}
-        <Footer onNavigate={navigateTo} currentPage={currentPage} />
-      </div>
-
-      {/* PWA Android Home Screen Install Banner & Modal */}
-      {!isInitialSplash && <PWAInstallPrompt currentPage={currentPage} />}
+      <VerifyAccessModal
+        isOpen={isVerifyModalOpen}
+        onClose={() => setIsVerifyModalOpen(false)}
+        verifiedUid={verifiedUid}
+        verifiedDeposit={verifiedDeposit}
+        defaultBroker={broker}
+        onUidVerified={({ token, broker: b, uid, deposit }) => {
+          setAuthToken(token);
+          handleChangeBroker(b);
+          setVerifiedBroker(b);
+          setVerifiedUid(uid);
+          setVerifiedDeposit(deposit);
+        }}
+      />
     </div>
   );
 }
 
-export default function App() {
-  return (
-    <AuthProvider>
-      <ToastProvider>
-        <AppContent />
-      </ToastProvider>
-    </AuthProvider>
-  );
-}
+export default App;

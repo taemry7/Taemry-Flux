@@ -1,10 +1,5 @@
 node_modules/
-build/
+.playwright-cli/
+.env
 dist/
-coverage/
-.DS_Store
-*.log
-.env*
-!.env.example
-serviceAccountKey*.json
-backend/serviceAccountKey*.json
+.data/

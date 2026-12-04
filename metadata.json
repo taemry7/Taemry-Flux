@@ -1,6 +1,6 @@
 {
   "name": "TAEMRY FLUX",
-  "description": "Decentralized ecosystem for verified ads watching, high-hashrate crypto cloud mining, and TFLX Token distribution across a secure community network.",
+  "description": "VIP AI trading signal bot and 1x-8x Martingale risk engine for Pocket Option and Quotex with $50 deposit referral UID verification.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }
