@@ -1,0 +1,578 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { ShieldCheck, Lock, LogOut, Plus, Trash2, Search, RefreshCw, Edit3 } from 'lucide-react';
+import type { BrokerId } from '../lib/botEngine';
+
+interface SavedUidItem {
+  broker: BrokerId;
+  uid: string;
+  deposit: number;
+  referralAccepted: boolean;
+  updatedAt: string;
+  lastCheckedAt?: string;
+}
+
+interface AttemptItem {
+  broker: BrokerId;
+  uid: string;
+  deposit: number;
+  referralAccepted: boolean;
+  uidVerified: boolean;
+  checkedAt: string;
+}
+
+export const AdminControlView: React.FC = () => {
+  const [adminToken, setAdminToken] = useState('');
+  const [needsSetup, setNeedsSetup] = useState<boolean | null>(null);
+  const [emailInput, setEmailInput] = useState('');
+  const [passcodeInput, setPasscodeInput] = useState('');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+
+  const [uids, setUids] = useState<SavedUidItem[]>([]);
+  const [attempts, setAttempts] = useState<AttemptItem[]>([]);
+  const [dataLoading, setDataLoading] = useState(false);
+  const [actionMsg, setActionMsg] = useState<{ text: string; ok: boolean } | null>(null);
+
+  // Add / Update UID & Deposit Form
+  const [formBroker, setFormBroker] = useState<BrokerId>('quotex');
+  const [formUid, setFormUid] = useState('');
+  const [formDeposit, setFormDeposit] = useState('50');
+  const [isSaving, setIsSaving] = useState(false);
+
+  // Filter & Search
+  const [filterBroker, setFilterBroker] = useState<'all' | BrokerId>('all');
+  const [searchUid, setSearchUid] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/admin/status')
+      .then((r) => r.json())
+      .then((data) => {
+        if (active && data?.ok) {
+          setNeedsSetup(Boolean(data.needsSetup));
+        }
+      })
+      .catch(() => {
+        if (active) setNeedsSetup(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const loadAdminUids = useCallback(async (tokenToUse: string) => {
+    if (!tokenToUse) return;
+    setDataLoading(true);
+    try {
+      const res = await fetch('/api/admin/uids', {
+        headers: { Authorization: `Bearer ${tokenToUse}` },
+      });
+      const data = await res.json();
+      if (res.status === 401) {
+        setAdminToken('');
+        setAuthError('Session expired. Please sign in again.');
+        return;
+      }
+      if (data?.ok) {
+        setUids(Array.isArray(data.uids) ? data.uids : []);
+        setAttempts(Array.isArray(data.attempts) ? data.attempts : []);
+      }
+    } catch {
+      setActionMsg({ text: 'Internet error loading UIDs from server.', ok: false });
+    } finally {
+      setDataLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (adminToken) {
+      loadAdminUids(adminToken);
+    }
+  }, [adminToken, loadAdminUids]);
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    if (!emailInput.trim() || !passcodeInput.trim()) {
+      setAuthError('Enter both admin email and passcode.');
+      return;
+    }
+
+    setAuthLoading(true);
+    try {
+      const endpoint = needsSetup ? '/api/admin/claim' : '/api/admin/login';
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: emailInput.trim(),
+          passcode: passcodeInput.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.ok || !data?.token) {
+        setAuthError(data?.message || 'Authentication failed.');
+        return;
+      }
+      setNeedsSetup(false);
+      setEmailInput('');
+      setPasscodeInput('');
+      setAdminToken(data.token);
+    } catch {
+      setAuthError('Internet error connecting to Admin Control server.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleSaveUid = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActionMsg(null);
+    const cleanUid = formUid.trim().toUpperCase();
+    const depositNum = Number(formDeposit);
+
+    if (!cleanUid) {
+      setActionMsg({ text: 'Please enter a UID.', ok: false });
+      return;
+    }
+    if (!Number.isFinite(depositNum) || depositNum < 0) {
+      setActionMsg({ text: 'Enter a valid deposit amount ($0 or higher).', ok: false });
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      const res = await fetch('/api/admin/uids', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          broker: formBroker,
+          uid: cleanUid,
+          deposit: depositNum,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.ok) {
+        setActionMsg({ text: data?.message || 'Failed to save UID.', ok: false });
+        return;
+      }
+      setUids(Array.isArray(data.uids) ? data.uids : []);
+      setFormUid('');
+      setFormDeposit('50');
+      setActionMsg({
+        text: `Saved ${cleanUid} (${formBroker === 'quotex' ? 'Quotex' : 'Pocket Option'}) with $${depositNum.toFixed(2)} deposit.`,
+        ok: true,
+      });
+    } catch {
+      setActionMsg({ text: 'Internet error saving UID.', ok: false });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleDeleteUid = async (broker: BrokerId, uid: string) => {
+    setActionMsg(null);
+    try {
+      const res = await fetch(`/api/admin/uids/${encodeURIComponent(broker)}/${encodeURIComponent(uid)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = await res.json();
+      if (res.ok && data?.ok) {
+        setUids(Array.isArray(data.uids) ? data.uids : []);
+        setActionMsg({ text: `Removed ${uid}.`, ok: true });
+      }
+    } catch {
+      setActionMsg({ text: 'Internet error deleting UID.', ok: false });
+    }
+  };
+
+  const handleAdminLogout = () => {
+    if (adminToken) {
+      fetch('/api/admin/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      }).catch(() => {});
+    }
+    setAdminToken('');
+    setUids([]);
+    setAttempts([]);
+  };
+
+  const filteredUids = uids.filter((item) => {
+    const matchesBroker = filterBroker === 'all' || item.broker === filterBroker;
+    const q = searchUid.trim().toUpperCase();
+    const matchesSearch = !q || item.uid.includes(q);
+    return matchesBroker && matchesSearch;
+  });
+
+  const poCount = uids.filter((u) => u.broker === 'pocket_option').length;
+  const qxCount = uids.filter((u) => u.broker === 'quotex').length;
+  const totalSavedDeposit = uids.reduce((acc, u) => acc + u.deposit, 0);
+
+  return (
+    <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
+      <header className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-[#0b1628]/95 p-5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-sky-500/40 bg-sky-500/15 text-sky-400">
+            <ShieldCheck className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <div>
+            <h1 className="font-display text-lg font-bold text-white">
+              TAEMRY <span className="text-[#38bdf8]">FLUX</span> Admin Control
+            </h1>
+            <p className="font-mono text-xs text-slate-400">Restricted UID &amp; Deposit Panel</p>
+          </div>
+        </div>
+
+        {adminToken && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => loadAdminUids(adminToken)}
+              disabled={dataLoading}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2 text-xs font-semibold text-slate-200 hover:border-slate-500 cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${dataLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <span>Refresh</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleAdminLogout}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2 text-xs font-semibold text-slate-300 hover:text-white cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Sign Out</span>
+            </button>
+          </div>
+        )}
+      </header>
+
+      {!adminToken ? (
+        <section className="mx-auto mt-10 max-w-md rounded-xl border border-slate-800 bg-[#0b1628]/95 p-6 shadow-xl">
+          <div className="flex items-center gap-2 text-sky-400">
+            <Lock className="h-5 w-5" aria-hidden="true" />
+            <h2 className="font-display text-lg font-bold text-white">
+              {needsSetup ? 'Configure Admin Access' : 'Admin Control Sign In'}
+            </h2>
+          </div>
+          <p className="mt-1.5 text-xs text-slate-400">
+            {needsSetup
+              ? 'Set your private admin email and passcode (6+ characters) to protect UID and deposit management.'
+              : 'Sign in with your private admin email and passcode to view UIDs and account deposits.'}
+          </p>
+
+          <form onSubmit={handleAuthSubmit} className="mt-5 space-y-4">
+            <div>
+              <label htmlFor="admin-email-input" className="mb-1.5 block text-xs font-medium text-slate-300">
+                Admin Email
+              </label>
+              <input
+                id="admin-email-input"
+                type="email"
+                autoComplete="off"
+                value={emailInput}
+                onChange={(e) => setEmailInput(e.target.value)}
+                placeholder="Enter admin email"
+                className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2.5 text-sm text-white focus:border-sky-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="admin-passcode-input" className="mb-1.5 block text-xs font-medium text-slate-300">
+                Admin Passcode
+              </label>
+              <input
+                id="admin-passcode-input"
+                type="password"
+                autoComplete="off"
+                value={passcodeInput}
+                onChange={(e) => setPasscodeInput(e.target.value)}
+                placeholder={needsSetup ? 'Create 6+ char passcode' : 'Enter admin passcode'}
+                className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2.5 text-sm text-white focus:border-sky-500 focus:outline-none"
+              />
+            </div>
+
+            {authError && (
+              <div role="alert" className="rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-2 text-xs text-rose-300">
+                {authError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={authLoading}
+              className="w-full rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-sky-500 disabled:opacity-60 cursor-pointer"
+            >
+              {authLoading
+                ? 'Verifying...'
+                : needsSetup
+                ? 'Save Credentials & Open Admin'
+                : 'Open Admin Control'}
+            </button>
+          </form>
+        </section>
+      ) : (
+        <div className="mt-6 space-y-6">
+          {/* Summary Stats */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="rounded-xl border border-slate-800 bg-[#0b1628]/95 p-4">
+              <span className="text-xs text-slate-400">Total Saved UIDs</span>
+              <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-white">{uids.length}</div>
+              <span className="text-xs text-slate-400 tabular-nums">
+                Quotex: {qxCount} · Pocket Option: {poCount}
+              </span>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-[#0b1628]/95 p-4">
+              <span className="text-xs text-slate-400">VIP Qualified ($50+)</span>
+              <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-emerald-400">
+                {uids.filter((u) => u.deposit >= 50).length}
+              </div>
+              <span className="text-xs text-slate-400">Unlocked for unlimited signals</span>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-[#0b1628]/95 p-4">
+              <span className="text-xs text-slate-400">Total Tracked Account Deposits</span>
+              <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-sky-300">
+                ${totalSavedDeposit.toFixed(2)}
+              </div>
+              <span className="text-xs text-slate-400">Pocket Option &amp; Quotex combined</span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
+            {/* Save / Update UID & Deposit Form */}
+            <section className="rounded-xl border border-slate-800 bg-[#0b1628]/95 p-5 lg:col-span-4">
+              <h2 className="font-display text-base font-bold text-white">Save User UID &amp; Deposit</h2>
+              <p className="mt-1 text-xs text-slate-400">
+                Add or update a trader&apos;s Pocket Option or Quotex UID and account deposit amount ($).
+              </p>
+
+              <form onSubmit={handleSaveUid} className="mt-4 space-y-3.5">
+                <div>
+                  <label htmlFor="admin-broker-select" className="mb-1 block text-xs font-medium text-slate-300">
+                    Platform
+                  </label>
+                  <select
+                    id="admin-broker-select"
+                    value={formBroker}
+                    onChange={(e) => setFormBroker(e.target.value as BrokerId)}
+                    className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2.5 text-sm text-white focus:border-sky-500 focus:outline-none"
+                  >
+                    <option value="quotex">Quotex</option>
+                    <option value="pocket_option">Pocket Option</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="admin-uid-input" className="mb-1 block text-xs font-medium text-slate-300">
+                    UID
+                  </label>
+                  <input
+                    id="admin-uid-input"
+                    type="text"
+                    value={formUid}
+                    onChange={(e) => setFormUid(e.target.value)}
+                    placeholder="e.g. QX20001 or PO10001"
+                    className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2.5 font-mono text-sm text-white focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="admin-deposit-input" className="mb-1 block text-xs font-medium text-slate-300">
+                    Account Deposit ($)
+                  </label>
+                  <input
+                    id="admin-deposit-input"
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={formDeposit}
+                    onChange={(e) => setFormDeposit(e.target.value)}
+                    placeholder="50"
+                    className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2.5 font-mono text-sm text-white focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isSaving}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-sky-500 disabled:opacity-60 cursor-pointer"
+                >
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  <span>{isSaving ? 'Saving...' : 'Save UID & Deposit'}</span>
+                </button>
+              </form>
+
+              {actionMsg && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className={`mt-4 rounded-lg border px-3 py-2 text-xs font-medium ${
+                    actionMsg.ok
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                  }`}
+                >
+                  {actionMsg.text}
+                </div>
+              )}
+            </section>
+
+            {/* Saved UIDs & Deposits Table */}
+            <section className="rounded-xl border border-slate-800 bg-[#0b1628]/95 p-5 lg:col-span-8">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h2 className="font-display text-base font-bold text-white">Saved UIDs &amp; Account Deposits</h2>
+                  <p className="text-xs text-slate-400">
+                    Live Pocket Option and Quotex UIDs with deposit balance tracking.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex rounded-lg border border-slate-800 bg-[#060d18] p-1">
+                    {(['all', 'quotex', 'pocket_option'] as const).map((b) => (
+                      <button
+                        key={b}
+                        type="button"
+                        onClick={() => setFilterBroker(b)}
+                        className={`rounded-md px-2.5 py-1 text-xs font-semibold cursor-pointer ${
+                          filterBroker === b ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {b === 'all' ? 'All' : b === 'quotex' ? 'Quotex' : 'Pocket Option'}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+                    <input
+                      type="search"
+                      aria-label="Search UID"
+                      value={searchUid}
+                      onChange={(e) => setSearchUid(e.target.value)}
+                      placeholder="Search UID..."
+                      className="w-36 rounded-lg border border-slate-700 bg-[#060d18] py-1.5 pl-8 pr-2.5 text-xs text-white focus:border-sky-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-slate-400">
+                      <th className="py-2.5 pr-3 font-medium">Platform</th>
+                      <th className="py-2.5 px-3 font-medium">UID</th>
+                      <th className="py-2.5 px-3 font-medium text-right">Deposit ($)</th>
+                      <th className="py-2.5 px-3 font-medium">VIP Access</th>
+                      <th className="py-2.5 pl-3 font-medium text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/80">
+                    {filteredUids.map((item) => (
+                      <tr key={`${item.broker}-${item.uid}`} className="hover:bg-slate-800/30">
+                        <td className="py-3 pr-3 font-semibold text-white">
+                          {item.broker === 'quotex' ? 'Quotex' : 'Pocket Option'}
+                        </td>
+                        <td className="py-3 px-3 font-mono font-bold text-sky-300">{item.uid}</td>
+                        <td className="py-3 px-3 text-right font-mono font-bold tabular-nums text-white">
+                          ${item.deposit.toFixed(2)}
+                        </td>
+                        <td className="py-3 px-3">
+                          <span
+                            className={`font-semibold ${
+                              item.deposit >= 50 ? 'text-emerald-400' : 'text-amber-400'
+                            }`}
+                          >
+                            {item.deposit >= 50 ? 'VIP Verified ($50+)' : 'Low Deposit (< $50)'}
+                          </span>
+                        </td>
+                        <td className="py-3 pl-3 text-right">
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              aria-label={`Edit ${item.uid}`}
+                              onClick={() => {
+                                setFormBroker(item.broker);
+                                setFormUid(item.uid);
+                                setFormDeposit(String(item.deposit));
+                              }}
+                              className="rounded border border-slate-700 bg-[#060d18] p-1.5 text-slate-300 hover:text-white cursor-pointer"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Delete ${item.uid}`}
+                              onClick={() => handleDeleteUid(item.broker, item.uid)}
+                              className="rounded border border-slate-700 bg-[#060d18] p-1.5 text-rose-400 hover:text-rose-300 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                    {filteredUids.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="py-6 text-center text-slate-400">
+                          No UIDs saved yet for this filter.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {attempts.length > 0 && (
+                <div className="mt-6 border-t border-slate-800 pt-4">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+                    Recent User UID Checks
+                  </h3>
+                  <div className="mt-2 space-y-2">
+                    {attempts.slice(0, 5).map((att, idx) => (
+                      <div
+                        key={`${att.broker}-${att.uid}-${att.checkedAt}-${idx}`}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#060d18] px-3 py-2 text-xs"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <span className="font-semibold text-white">
+                            {att.broker === 'quotex' ? 'Quotex' : 'Pocket Option'}
+                          </span>
+                          <span className="font-mono text-sky-300">{att.uid}</span>
+                          <span className="font-mono text-slate-300">${att.deposit}</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className={att.uidVerified ? 'text-emerald-400' : 'text-amber-400'}>
+                            {att.uidVerified ? 'Verified' : att.referralAccepted ? 'Deposit < $50' : 'Not Saved'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFormBroker(att.broker);
+                              setFormUid(att.uid);
+                              setFormDeposit(String(att.deposit || 50));
+                            }}
+                            className="rounded border border-slate-700 px-2 py-0.5 text-[11px] font-medium text-sky-300 hover:border-sky-500 cursor-pointer"
+                          >
+                            Edit / Save
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </section>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

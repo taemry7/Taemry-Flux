@@ -2,7 +2,14 @@ import express from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { hashPassword, verifyPassword, isValidEmail, verifyBrokerUid } from './authRules.ts';
+import {
+  APPROVED_REFERRAL_UIDS,
+  hashPassword,
+  verifyPassword,
+  isValidEmail,
+  verifyBrokerUid,
+  type UidRegistryMap,
+} from './authRules.ts';
 
 export interface UserRecord {
   id: string;
@@ -14,15 +21,58 @@ export interface UserRecord {
   uidVerified: boolean;
 }
 
+export interface SavedUidRecord {
+  broker: 'pocket_option' | 'quotex';
+  uid: string;
+  deposit: number;
+  referralAccepted: boolean;
+  updatedAt: string;
+  lastCheckedAt?: string;
+}
+
+export interface UidAttemptRecord {
+  broker: 'pocket_option' | 'quotex';
+  uid: string;
+  deposit: number;
+  referralAccepted: boolean;
+  uidVerified: boolean;
+  checkedAt: string;
+}
+
 interface AuthenticatedRequest extends express.Request {
   user?: UserRecord;
   token?: string;
+  isAdmin?: boolean;
 }
 
 const DATA_DIR = process.env.VERCEL
   ? path.resolve('/tmp', 'taemry-flux-data')
   : path.resolve(process.cwd(), '.data');
-const STORE_PATH = path.resolve(DATA_DIR, 'users.json');
+
+function resolveStoreFile(filename: string): string {
+  const safeName = path.basename(filename);
+  const resolved = path.resolve(DATA_DIR, safeName);
+  if (!resolved.startsWith(DATA_DIR + path.sep)) {
+    throw new Error('Invalid store file path');
+  }
+  return resolved;
+}
+
+const STORE_PATH = resolveStoreFile('users.json');
+const UID_STORE_PATH = resolveStoreFile('uids.json');
+const ADMIN_STORE_PATH = resolveStoreFile('admin.json');
+
+function atomicWriteJson(targetPath: string, payload: unknown) {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const tmpPath = `${targetPath}.${process.pid}.tmp`;
+    if (!tmpPath.startsWith(DATA_DIR + path.sep)) return;
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
+    fs.renameSync(tmpPath, targetPath);
+  } catch (err) {
+    console.error('[TAEMRY FLUX] Failed to persist store:', err);
+  }
+}
 
 function loadUsersFromDisk(): Map<string, UserRecord> {
   try {
@@ -43,24 +93,114 @@ function loadUsersFromDisk(): Map<string, UserRecord> {
 }
 
 function saveUsersToDisk(users: Map<string, UserRecord>) {
+  atomicWriteJson(STORE_PATH, Array.from(users.values()));
+}
+
+function makeUidKey(broker: 'pocket_option' | 'quotex', uid: string): string {
+  return `${broker}:${uid.trim().toUpperCase()}`;
+}
+
+function loadUidsFromDisk(): Map<string, SavedUidRecord> {
+  const map = new Map<string, SavedUidRecord>();
+  const nowIso = new Date().toISOString();
+
   try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    const tmpPath = `${STORE_PATH}.${process.pid}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(Array.from(users.values()), null, 2), 'utf8');
-    fs.renameSync(tmpPath, STORE_PATH);
-  } catch (err) {
-    console.error('[TAEMRY FLUX] Failed to persist users store:', err);
+    if (fs.existsSync(UID_STORE_PATH)) {
+      const raw = fs.readFileSync(UID_STORE_PATH, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (
+            item &&
+            (item.broker === 'pocket_option' || item.broker === 'quotex') &&
+            typeof item.uid === 'string' &&
+            item.uid.trim()
+          ) {
+            const cleanUid = item.uid.trim().toUpperCase();
+            map.set(makeUidKey(item.broker, cleanUid), {
+              broker: item.broker,
+              uid: cleanUid,
+              deposit: Number.isFinite(Number(item.deposit)) ? Math.max(0, Number(item.deposit)) : 0,
+              referralAccepted: item.referralAccepted !== false,
+              updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : nowIso,
+              ...(typeof item.lastCheckedAt === 'string' ? { lastCheckedAt: item.lastCheckedAt } : {}),
+            });
+          }
+        }
+        return map;
+      }
+    }
+  } catch {
+    // Fall back to baseline seed on read error
+  }
+
+  for (const brokerKey of ['pocket_option', 'quotex'] as const) {
+    const entries = APPROVED_REFERRAL_UIDS[brokerKey];
+    for (const [uid, info] of Object.entries(entries)) {
+      map.set(makeUidKey(brokerKey, uid), {
+        broker: brokerKey,
+        uid,
+        deposit: info.deposit,
+        referralAccepted: true,
+        updatedAt: nowIso,
+      });
+    }
+  }
+  return map;
+}
+
+function saveUidsToDisk(uidMap: Map<string, SavedUidRecord>) {
+  atomicWriteJson(UID_STORE_PATH, Array.from(uidMap.values()));
+}
+
+interface StoredAdminCreds {
+  emailHash: string;
+  passcodeHash: string;
+}
+
+function loadAdminCreds(): StoredAdminCreds | null {
+  try {
+    if (!fs.existsSync(ADMIN_STORE_PATH)) return null;
+    const raw = fs.readFileSync(ADMIN_STORE_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as { emailHash?: unknown; passcodeHash?: unknown };
+    if (
+      typeof parsed?.emailHash === 'string' &&
+      parsed.emailHash.includes(':') &&
+      typeof parsed?.passcodeHash === 'string' &&
+      parsed.passcodeHash.includes(':')
+    ) {
+      return {
+        emailHash: parsed.emailHash,
+        passcodeHash: parsed.passcodeHash,
+      };
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 
-const SESSION_SECRET =
-  process.env.SESSION_SECRET ||
-  crypto
-    .createHash('sha256')
-    .update(`taemry-flux:${process.env.VERCEL_PROJECT_ID || process.env.RENDER_SERVICE_ID || 'local-dev-key'}`)
-    .digest('hex');
+function saveAdminCreds(creds: StoredAdminCreds) {
+  atomicWriteJson(ADMIN_STORE_PATH, { ...creds, updatedAt: new Date().toISOString() });
+}
+
+function buildRegistryMap(uidMap: Map<string, SavedUidRecord>): UidRegistryMap {
+  const registry: UidRegistryMap = {
+    pocket_option: {},
+    quotex: {},
+  };
+  for (const rec of uidMap.values()) {
+    if (rec.referralAccepted) {
+      registry[rec.broker][rec.uid] = { deposit: rec.deposit };
+    }
+  }
+  return registry;
+}
+
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
 interface SessionPayload {
+  role: 'user' | 'admin';
   email: string;
   broker: 'pocket_option' | 'quotex' | null;
   uid: string | null;
@@ -69,21 +209,37 @@ interface SessionPayload {
   iat: number;
 }
 
+function signTokenPayload(payload: SessionPayload): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
 function signSessionToken(user: UserRecord): string {
-  const payload: SessionPayload = {
+  return signTokenPayload({
+    role: 'user',
     email: user.email,
     broker: user.broker,
     uid: user.uid,
     deposit: user.deposit,
     uidVerified: user.uidVerified,
     iat: Date.now(),
-  };
-  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
-  return `${encoded}.${sig}`;
+  });
 }
 
-function verifySessionToken(token: string): SessionPayload | null {
+function signAdminToken(): string {
+  return signTokenPayload({
+    role: 'admin',
+    email: 'admin',
+    broker: null,
+    uid: null,
+    deposit: 0,
+    uidVerified: true,
+    iat: Date.now(),
+  });
+}
+
+function verifySignedToken(token: string): SessionPayload | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
@@ -106,12 +262,22 @@ function verifySessionToken(token: string): SessionPayload | null {
   }
 }
 
+function timingSafeTextEqual(a: string, b: string): boolean {
+  const aDigest = crypto.createHash('sha256').update(a).digest();
+  const bDigest = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(aDigest, bDigest);
+}
+
 export function createApiApp(): express.Express {
   const app = express();
   app.use(express.json({ limit: '64kb' }));
 
   const users = loadUsersFromDisk();
+  const uidRecords = loadUidsFromDisk();
+  let adminCreds = loadAdminCreds();
+  const recentAttempts: UidAttemptRecord[] = [];
   const sessions = new Map<string, string>();
+  const adminTokens = new Set<string>();
   const revokedTokens = new Set<string>();
 
   function authMiddleware(req: AuthenticatedRequest, res: express.Response, next: express.NextFunction) {
@@ -130,8 +296,8 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const signed = verifySessionToken(token);
-    if (!signed) {
+    const signed = verifySignedToken(token);
+    if (!signed || signed.role !== 'user') {
       res.status(401).json({ ok: false, message: 'Unauthorized. Please login first.' });
       return;
     }
@@ -155,8 +321,34 @@ export function createApiApp(): express.Express {
     next();
   }
 
+  function adminAuthMiddleware(req: AuthenticatedRequest, res: express.Response, next: express.NextFunction) {
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token || revokedTokens.has(token)) {
+      res.status(401).json({ ok: false, message: 'Admin authentication required.' });
+      return;
+    }
+
+    if (adminTokens.has(token)) {
+      req.token = token;
+      req.isAdmin = true;
+      next();
+      return;
+    }
+
+    const signed = verifySignedToken(token);
+    if (!signed || signed.role !== 'admin') {
+      res.status(401).json({ ok: false, message: 'Admin authentication required.' });
+      return;
+    }
+
+    req.token = token;
+    req.isAdmin = true;
+    next();
+  }
+
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'TAEMRY FLUX VIP Trading Bot' });
+    res.json({ ok: true, service: 'TAEMRY FLUX VIP Trading Bot', timestamp: new Date().toISOString() });
   });
 
   app.get('/api/market/quotes', async (_req, res) => {
@@ -302,7 +494,37 @@ export function createApiApp(): express.Express {
 
   app.post('/api/verify-uid', (req, res) => {
     const { broker, uid } = req.body || {};
-    const result = verifyBrokerUid(broker, uid);
+    const liveRegistry = buildRegistryMap(uidRecords);
+    const result = verifyBrokerUid(broker, uid, liveRegistry);
+
+    if (result.broker && result.uid) {
+      const key = makeUidKey(result.broker, result.uid);
+      const existingUidRec = uidRecords.get(key);
+      if (existingUidRec) {
+        existingUidRec.lastCheckedAt = new Date().toISOString();
+        uidRecords.set(key, existingUidRec);
+        saveUidsToDisk(uidRecords);
+      }
+      recentAttempts.unshift({
+        broker: result.broker,
+        uid: result.uid,
+        deposit: result.deposit ?? 0,
+        referralAccepted: result.referralAccepted,
+        uidVerified: result.uidVerified,
+        checkedAt: new Date().toISOString(),
+      });
+      if (recentAttempts.length > 30) recentAttempts.length = 30;
+    } else if ((broker === 'pocket_option' || broker === 'quotex') && typeof uid === 'string' && uid.trim()) {
+      recentAttempts.unshift({
+        broker,
+        uid: uid.trim().toUpperCase(),
+        deposit: 0,
+        referralAccepted: false,
+        uidVerified: false,
+        checkedAt: new Date().toISOString(),
+      });
+      if (recentAttempts.length > 30) recentAttempts.length = 30;
+    }
 
     if (!result.ok) {
       res.status(result.status).json({
@@ -371,6 +593,156 @@ export function createApiApp(): express.Express {
         timestamp: new Date().toISOString(),
       },
     });
+  });
+
+  // ---- Admin Control API ----
+
+  const getEnvAdminCreds = () => {
+    const email = typeof process.env.ADMIN_EMAIL === 'string' ? process.env.ADMIN_EMAIL.trim().toLowerCase() : '';
+    const passcode = typeof process.env.ADMIN_PASSCODE === 'string' ? process.env.ADMIN_PASSCODE.trim() : '';
+    if (email && passcode) {
+      return { email, passcode };
+    }
+    return null;
+  };
+
+  app.get('/api/admin/status', (_req, res) => {
+    const envCreds = getEnvAdminCreds();
+    const needsSetup = !envCreds && !adminCreds;
+    res.json({ ok: true, needsSetup });
+  });
+
+  app.post('/api/admin/claim', (req, res) => {
+    const envCreds = getEnvAdminCreds();
+    if (envCreds || adminCreds) {
+      res.status(403).json({ ok: false, message: 'Admin access is already configured. Please sign in.' });
+      return;
+    }
+    const { email, passcode } = req.body || {};
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const cleanPass = typeof passcode === 'string' ? passcode.trim() : '';
+
+    if (!isValidEmail(cleanEmail)) {
+      res.status(400).json({ ok: false, message: 'Enter a valid admin email address.' });
+      return;
+    }
+    if (cleanPass.length < 6) {
+      res.status(400).json({ ok: false, message: 'Choose a passcode with at least 6 characters.' });
+      return;
+    }
+
+    adminCreds = {
+      emailHash: hashPassword(cleanEmail),
+      passcodeHash: hashPassword(cleanPass),
+    };
+    saveAdminCreds(adminCreds);
+
+    const token = signAdminToken();
+    adminTokens.add(token);
+    res.json({ ok: true, token });
+  });
+
+  app.post('/api/admin/login', (req, res) => {
+    const { email, passcode } = req.body || {};
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const cleanPass = typeof passcode === 'string' ? passcode.trim() : '';
+    if (!cleanEmail || !cleanPass) {
+      res.status(400).json({ ok: false, message: 'Enter both admin email and passcode.' });
+      return;
+    }
+
+    const envCreds = getEnvAdminCreds();
+    let valid = false;
+    if (envCreds) {
+      valid =
+        timingSafeTextEqual(cleanEmail, envCreds.email) &&
+        timingSafeTextEqual(cleanPass, envCreds.passcode);
+    } else if (adminCreds) {
+      valid =
+        verifyPassword(cleanEmail, adminCreds.emailHash) &&
+        verifyPassword(cleanPass, adminCreds.passcodeHash);
+    }
+
+    if (!valid) {
+      res.status(401).json({ ok: false, message: 'Invalid admin email or passcode.' });
+      return;
+    }
+
+    const token = signAdminToken();
+    adminTokens.add(token);
+    res.json({ ok: true, token });
+  });
+
+  app.post('/api/admin/logout', adminAuthMiddleware, (req: AuthenticatedRequest, res) => {
+    if (req.token) {
+      adminTokens.delete(req.token);
+      revokedTokens.add(req.token);
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/admin/uids', adminAuthMiddleware, (_req, res) => {
+    const uids = Array.from(uidRecords.values()).sort((a, b) =>
+      b.updatedAt.localeCompare(a.updatedAt)
+    );
+    res.json({ ok: true, uids, attempts: recentAttempts });
+  });
+
+  app.post('/api/admin/uids', adminAuthMiddleware, (req, res) => {
+    const { broker, uid, deposit } = req.body || {};
+    const cleanBroker = typeof broker === 'string' ? broker.trim().toLowerCase() : '';
+    const cleanUid = typeof uid === 'string' ? uid.trim().toUpperCase() : '';
+    const numericDeposit = Number(deposit);
+
+    if (cleanBroker !== 'pocket_option' && cleanBroker !== 'quotex') {
+      res.status(400).json({ ok: false, message: 'Platform must be Pocket Option or Quotex.' });
+      return;
+    }
+    if (!/^[A-Z0-9_-]{3,32}$/.test(cleanUid)) {
+      res.status(400).json({ ok: false, message: 'Enter a valid UID (3-32 letters or numbers).' });
+      return;
+    }
+    if (!Number.isFinite(numericDeposit) || numericDeposit < 0 || numericDeposit > 10000000) {
+      res.status(400).json({ ok: false, message: 'Enter a valid deposit amount ($0 or more).' });
+      return;
+    }
+
+    const key = makeUidKey(cleanBroker, cleanUid);
+    const existing = uidRecords.get(key);
+    const record: SavedUidRecord = {
+      broker: cleanBroker,
+      uid: cleanUid,
+      deposit: +numericDeposit.toFixed(2),
+      referralAccepted: true,
+      updatedAt: new Date().toISOString(),
+      ...(existing?.lastCheckedAt ? { lastCheckedAt: existing.lastCheckedAt } : {}),
+    };
+    uidRecords.set(key, record);
+    saveUidsToDisk(uidRecords);
+
+    const uids = Array.from(uidRecords.values()).sort((a, b) =>
+      b.updatedAt.localeCompare(a.updatedAt)
+    );
+    res.json({ ok: true, record, uids });
+  });
+
+  app.delete('/api/admin/uids/:broker/:uid', adminAuthMiddleware, (req, res) => {
+    const cleanBroker = typeof req.params.broker === 'string' ? req.params.broker.trim().toLowerCase() : '';
+    const cleanUid = typeof req.params.uid === 'string' ? req.params.uid.trim().toUpperCase() : '';
+
+    if ((cleanBroker !== 'pocket_option' && cleanBroker !== 'quotex') || !cleanUid) {
+      res.status(400).json({ ok: false, message: 'Invalid platform or UID.' });
+      return;
+    }
+
+    const key = makeUidKey(cleanBroker, cleanUid);
+    uidRecords.delete(key);
+    saveUidsToDisk(uidRecords);
+
+    const uids = Array.from(uidRecords.values()).sort((a, b) =>
+      b.updatedAt.localeCompare(a.updatedAt)
+    );
+    res.json({ ok: true, uids });
   });
 
   return app;

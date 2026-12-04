@@ -10,14 +10,26 @@ import { AnalyticsView } from './components/AnalyticsView';
 import { SettingsView } from './components/SettingsView';
 import { VerifyAccessModal } from './components/VerifyAccessModal';
 import { MobileBottomNav } from './components/MobileBottomNav';
+import { NetworkStatusBanner } from './components/NetworkStatusBanner';
+import { AdminControlView } from './components/AdminControlView';
 import heroDeskImage from './assets/images/hero_taemry_desk_1796374268281.jpg';
+import {
+  evaluateConnectionHealth,
+  getPageTransitionDelayMs,
+  resolveAppSurface,
+  type ConnectionHealthReport,
+} from './lib/domainAndNetwork';
 import {
   applyMartingaleOutcome,
   calculateStake,
   canGenerateSignal,
+  DEFAULT_PAYOUT_RATE,
+  filterSignalsByVerifiedBroker,
   formatClock24h,
   FREE_SIGNAL_LIMIT,
   generateTradingSignal,
+  getAvailableBrokers,
+  getEffectiveBroker,
   getPairsForBroker,
   getTimeframesForBroker,
   resolveSignalOutcome,
@@ -35,7 +47,6 @@ function loadPersistedTradingState(): {
   payoutPercent?: number;
   stepIndex?: number;
   netPnl?: number;
-  soundEnabled?: boolean;
   freeSignalsUsed?: number;
 } {
   try {
@@ -49,30 +60,105 @@ function loadPersistedTradingState(): {
   }
 }
 
-function playSignalTone() {
-  try {
-    const AudioCtx =
-      window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(660, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.12);
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.2);
-  } catch {
-    // Ignore audio context restrictions before gesture
-  }
-}
-
 export function App() {
   const initialSaved = useRef(loadPersistedTradingState()).current;
+
+  const appSurface = (() => {
+    try {
+      return resolveAppSurface(
+        window.location.hostname,
+        window.location.pathname,
+        window.location.search
+      );
+    } catch {
+      return 'main';
+    }
+  })();
+
+  const [connectionReport, setConnectionReport] = useState<ConnectionHealthReport>(() =>
+    evaluateConnectionHealth({
+      navigatorOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+      healthOk: true,
+      latencyMs: null,
+    })
+  );
+  const [isCheckingNetwork, setIsCheckingNetwork] = useState(false);
+
+  const checkNetworkHealth = useCallback(async () => {
+    const nav = typeof navigator !== 'undefined' ? navigator : null;
+    const conn = (nav as (Navigator & { connection?: { effectiveType?: string; rtt?: number } }) | null)?.connection;
+
+    if (nav && !nav.onLine) {
+      setConnectionReport(
+        evaluateConnectionHealth({
+          navigatorOnline: false,
+          healthOk: false,
+          latencyMs: null,
+          effectiveType: conn?.effectiveType,
+          rtt: conn?.rtt,
+        })
+      );
+      return;
+    }
+
+    setIsCheckingNetwork(true);
+    const start = performance.now();
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 10000);
+    try {
+      const res = await fetch('/api/health', {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      const latencyMs = Math.round(performance.now() - start);
+      setConnectionReport(
+        evaluateConnectionHealth({
+          navigatorOnline: nav ? nav.onLine : true,
+          healthOk: res.ok,
+          latencyMs,
+          effectiveType: conn?.effectiveType,
+          rtt: conn?.rtt,
+        })
+      );
+    } catch {
+      setConnectionReport(
+        evaluateConnectionHealth({
+          navigatorOnline: false,
+          healthOk: false,
+          latencyMs: null,
+          effectiveType: conn?.effectiveType,
+          rtt: conn?.rtt,
+        })
+      );
+    } finally {
+      window.clearTimeout(timeout);
+      setIsCheckingNetwork(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    checkNetworkHealth();
+    const timer = window.setInterval(checkNetworkHealth, 15000);
+    const onOnline = () => {
+      checkNetworkHealth();
+    };
+    const onOffline = () => {
+      setConnectionReport(
+        evaluateConnectionHealth({
+          navigatorOnline: false,
+          healthOk: false,
+          latencyMs: null,
+        })
+      );
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [checkNetworkHealth]);
 
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
     try {
@@ -83,10 +169,53 @@ export function App() {
       return 'home';
     }
   });
+  const [isPageLoading, setIsPageLoading] = useState(false);
+  const pageLoadTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pageLoadTimerRef.current !== null) {
+        window.clearTimeout(pageLoadTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleSelectTab = useCallback(
+    (nextTab: NavTab) => {
+      if (nextTab === activeTab) return;
+      if (pageLoadTimerRef.current !== null) {
+        window.clearTimeout(pageLoadTimerRef.current);
+        pageLoadTimerRef.current = null;
+      }
+      const delayMs = getPageTransitionDelayMs(connectionReport);
+      if (delayMs > 0) {
+        setIsPageLoading(true);
+        pageLoadTimerRef.current = window.setTimeout(() => {
+          setActiveTab(nextTab);
+          setIsPageLoading(false);
+          pageLoadTimerRef.current = null;
+        }, delayMs);
+      } else {
+        setIsPageLoading(false);
+        setActiveTab(nextTab);
+      }
+    },
+    [activeTab, connectionReport]
+  );
   const [broker, setBroker] = useState<BrokerId>('pocket_option');
 
-  const pairs = getPairsForBroker(broker);
-  const timeframes = getTimeframesForBroker(broker);
+  // Auth & $50+ Deposit Referral UID State (Bearer token kept strictly in JS memory)
+  const [isVerifyModalOpen, setIsVerifyModalOpen] = useState(false);
+  const [authToken, setAuthToken] = useState('');
+  const [verifiedBroker, setVerifiedBroker] = useState<BrokerId | null>(null);
+  const [verifiedUid, setVerifiedUid] = useState<string | null>(null);
+  const [verifiedDeposit, setVerifiedDeposit] = useState(0);
+
+  const isBrokerLocked = Boolean(verifiedUid && verifiedBroker);
+  const effectiveBroker = getEffectiveBroker(broker, verifiedBroker, verifiedUid);
+  const availableBrokers = getAvailableBrokers(verifiedBroker, verifiedUid);
+  const pairs = getPairsForBroker(effectiveBroker);
+  const timeframes = getTimeframesForBroker(effectiveBroker);
 
   const [selectedPairId, setSelectedPairId] = useState<string>('');
   const [selectedTimeframe, setSelectedTimeframe] = useState<string>('1 min');
@@ -109,32 +238,28 @@ export function App() {
   );
 
   // Martingale Risk State
-  const [baseStake, setBaseStake] = useState(
-    typeof initialSaved.baseStake === 'number' && initialSaved.baseStake >= 1 ? initialSaved.baseStake : 10
-  );
-  const [payoutPercent, setPayoutPercent] = useState(
-    typeof initialSaved.payoutPercent === 'number' ? initialSaved.payoutPercent : 85
-  );
+  const baseStake =
+    typeof initialSaved.baseStake === 'number' && initialSaved.baseStake >= 1 ? initialSaved.baseStake : 10;
+  const payoutPercent =
+    typeof initialSaved.payoutPercent === 'number'
+      ? initialSaved.payoutPercent
+      : Math.round(DEFAULT_PAYOUT_RATE * 100);
   const [stepIndex, setStepIndex] = useState(
     typeof initialSaved.stepIndex === 'number' ? initialSaved.stepIndex : 0
   );
   const [netPnl, setNetPnl] = useState(typeof initialSaved.netPnl === 'number' ? initialSaved.netPnl : 0);
-  const [lastLog, setLastLog] = useState('Ready for live signals — 1x stake queued.');
-  const [soundEnabled, setSoundEnabled] = useState(
-    typeof initialSaved.soundEnabled === 'boolean' ? initialSaved.soundEnabled : true
-  );
 
-  // Auth & $50+ Deposit Referral UID State (Bearer token kept strictly in JS memory)
-  const [isVerifyModalOpen, setIsVerifyModalOpen] = useState(false);
-  const [authToken, setAuthToken] = useState('');
-  const [verifiedBroker, setVerifiedBroker] = useState<BrokerId | null>(null);
-  const [verifiedUid, setVerifiedUid] = useState<string | null>(null);
-  const [verifiedDeposit, setVerifiedDeposit] = useState(0);
+  const visibleSignals = filterSignalsByVerifiedBroker(signals, verifiedBroker, verifiedUid);
+  const visibleActiveSignal =
+    activeSignal && isBrokerLocked && activeSignal.broker !== effectiveBroker ? null : activeSignal;
+  const visibleNetPnl = isBrokerLocked
+    ? +visibleSignals.reduce((sum, s) => sum + (s.pnlDelta || 0), 0).toFixed(2)
+    : netPnl;
 
   const signalAccess = canGenerateSignal({
     verifiedUid,
     freeSignalsUsed,
-    activeOutcome: activeSignal?.outcome ?? null,
+    activeOutcome: visibleActiveSignal?.outcome ?? null,
   });
 
   // 24-hour live clock tick
@@ -178,14 +303,13 @@ export function App() {
           payoutPercent,
           stepIndex,
           netPnl,
-          soundEnabled,
           freeSignalsUsed,
         })
       );
     } catch {
       // Ignore storage quota errors
     }
-  }, [signals, baseStake, payoutPercent, stepIndex, netPnl, soundEnabled, freeSignalsUsed]);
+  }, [signals, baseStake, payoutPercent, stepIndex, netPnl, freeSignalsUsed]);
 
   const applyOutcomeAndUpdate = useCallback(
     (outcome: 'WIN' | 'LOSS', targetSignalId: string) => {
@@ -204,7 +328,6 @@ export function App() {
 
       setStepIndex(result.stepIndex);
       setNetPnl(result.netPnl);
-      setLastLog(result.log);
 
       const settledAt = formatClock24h(new Date());
       setApiExecutionLog(
@@ -270,29 +393,39 @@ export function App() {
 
   const handleSelectTickerPair = (pair: MarketPair) => {
     setSelectedPairId(pair.id);
-    setActiveTab('dashboard');
+    handleSelectTab('dashboard');
   };
 
-  const handleChangeBroker = (nextBroker: BrokerId) => {
-    setBroker(nextBroker);
-    const nextPairs = getPairsForBroker(nextBroker);
-    if (selectedPairId && !nextPairs.some((p) => p.id === selectedPairId)) {
-      setSelectedPairId('');
-    }
-    const nextTimeframes = getTimeframesForBroker(nextBroker);
-    if (!nextTimeframes.some((t) => t.label === selectedTimeframe)) {
-      const defaultTf = nextTimeframes.find((t) => t.label === '1 min') ?? nextTimeframes[0];
-      if (defaultTf) {
-        setSelectedTimeframe(defaultTf.label);
+  const applyBrokerSelection = useCallback(
+    (nextBroker: BrokerId) => {
+      setBroker(nextBroker);
+      const nextPairs = getPairsForBroker(nextBroker);
+      if (selectedPairId && !nextPairs.some((p) => p.id === selectedPairId)) {
+        setSelectedPairId('');
       }
+      const nextTimeframes = getTimeframesForBroker(nextBroker);
+      if (!nextTimeframes.some((t) => t.label === selectedTimeframe)) {
+        const defaultTf = nextTimeframes.find((t) => t.label === '1 min') ?? nextTimeframes[0];
+        if (defaultTf) {
+          setSelectedTimeframe(defaultTf.label);
+        }
+      }
+    },
+    [selectedPairId, selectedTimeframe]
+  );
+
+  const handleChangeBroker = (nextBroker: BrokerId) => {
+    if (verifiedUid && verifiedBroker && nextBroker !== verifiedBroker) {
+      return;
     }
+    applyBrokerSelection(nextBroker);
   };
 
   const handleGenerateSignal = useCallback(() => {
     const access = canGenerateSignal({
       verifiedUid,
       freeSignalsUsed,
-      activeOutcome: activeSignal?.outcome ?? null,
+      activeOutcome: visibleActiveSignal?.outcome ?? null,
     });
     if (!access.allowed) {
       if (access.requiresVipUnlock) {
@@ -321,7 +454,7 @@ export function App() {
       const nextSignal: TradingSignal = {
         ...generateTradingSignal({
           pair: livePair,
-          broker,
+          broker: effectiveBroker,
           timeframe: tf,
           now: tradeTime,
         }),
@@ -334,10 +467,6 @@ export function App() {
       setSignals((prev) => [nextSignal, ...prev]);
       if (access.isFreeTrial) {
         setFreeSignalsUsed(nextUsedCount);
-      }
-
-      if (soundEnabled) {
-        playSignalTone();
       }
 
       if (authToken && verifiedUid) {
@@ -371,25 +500,36 @@ export function App() {
       }
     }, 450);
   }, [
-    activeSignal?.outcome,
+    visibleActiveSignal?.outcome,
     authToken,
     baseStake,
-    broker,
+    effectiveBroker,
     freeSignalsUsed,
     liveSpotMap,
     pairs,
     selectedPairId,
     selectedTimeframe,
-    soundEnabled,
     stepIndex,
     timeframes,
     verifiedUid,
   ]);
 
-  const handleResetCycle = () => {
-    setStepIndex(0);
-    setLastLog('Cycle reset back to 1x stake.');
-  };
+  const handleUidVerified = useCallback(
+    ({ token, broker: nextBroker, uid, deposit }: { token: string; broker: BrokerId; uid: string; deposit: number }) => {
+      setAuthToken(token);
+      setVerifiedBroker(nextBroker);
+      setVerifiedUid(uid);
+      setVerifiedDeposit(deposit);
+      applyBrokerSelection(nextBroker);
+      if (activeSignal && activeSignal.broker !== nextBroker) {
+        setActiveSignal(null);
+        setSecondsLeft(0);
+        setLiveQuote(null);
+        setApiExecutionLog(null);
+      }
+    },
+    [activeSignal, applyBrokerSelection]
+  );
 
   const handleLogout = () => {
     if (authToken) {
@@ -408,7 +548,7 @@ export function App() {
   return (
     <div
       className={`relative isolate min-h-screen text-slate-100 ${
-        activeTab === 'home' ? 'pb-6 md:pb-10' : 'pb-20 md:pb-10'
+        appSurface === 'admin' || activeTab === 'home' ? 'pb-6 md:pb-10' : 'pb-20 md:pb-10'
       }`}
     >
       <div
@@ -424,10 +564,21 @@ export function App() {
         <div className="absolute inset-0 bg-gradient-to-b from-[#060d18]/75 via-[#060d18]/80 to-[#060d18]/92" />
       </div>
 
+      <NetworkStatusBanner
+        report={connectionReport}
+        isChecking={isCheckingNetwork}
+        onRetry={checkNetworkHealth}
+      />
+
+      {appSurface === 'admin' ? (
+        <div className="relative z-10">
+          <AdminControlView />
+        </div>
+      ) : (
       <div className="relative z-10">
         <TopBar
           activeTab={activeTab}
-          onSelectTab={setActiveTab}
+          onSelectTab={handleSelectTab}
           verifiedBroker={verifiedBroker}
           verifiedUid={verifiedUid}
           verifiedDeposit={verifiedDeposit}
@@ -442,106 +593,110 @@ export function App() {
         />
 
         <main className="mx-auto max-w-7xl px-4 pt-6 sm:px-6">
-          {activeTab === 'home' && (
-            <HomePage
-              broker={broker}
-              verifiedBroker={verifiedBroker}
-              verifiedUid={verifiedUid}
-              verifiedDeposit={verifiedDeposit}
-              liveClock24h={liveClock24h}
-              onStartBot={() => setActiveTab('dashboard')}
-              onOpenVerify={() => setIsVerifyModalOpen(true)}
-              onUidVerified={({ token, broker: b, uid, deposit }) => {
-                setAuthToken(token);
-                handleChangeBroker(b);
-                setVerifiedBroker(b);
-                setVerifiedUid(uid);
-                setVerifiedDeposit(deposit);
-              }}
-            />
+          {isPageLoading ? (
+            <div
+              data-testid="slow-page-loader"
+              role="status"
+              aria-live="polite"
+              className="flex min-h-[260px] flex-col items-center justify-center rounded-xl border border-slate-800 bg-[#0b1628]/90 p-8 text-center"
+            >
+              <div className="h-8 w-8 animate-spin rounded-full border-2 border-slate-700 border-t-sky-400" />
+              <p className="mt-3 text-sm font-medium text-slate-300">Loading page...</p>
+            </div>
+          ) : (
+            <>
+              {activeTab === 'home' && (
+                <HomePage
+                  broker={effectiveBroker}
+                  verifiedBroker={verifiedBroker}
+                  verifiedUid={verifiedUid}
+                  verifiedDeposit={verifiedDeposit}
+                  onStartBot={() => handleSelectTab('dashboard')}
+                  onOpenVerify={() => setIsVerifyModalOpen(true)}
+                  onUidVerified={handleUidVerified}
+                />
+              )}
+
+              {activeTab === 'dashboard' && (
+                <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
+                  <div className="lg:col-span-7">
+                    <SignalDial
+                      broker={effectiveBroker}
+                      availableBrokers={availableBrokers}
+                      isBrokerLocked={isBrokerLocked}
+                      onChangeBroker={handleChangeBroker}
+                      pairs={pairs}
+                      selectedPairId={selectedPairId}
+                      onChangePair={setSelectedPairId}
+                      timeframes={timeframes}
+                      selectedTimeframe={selectedTimeframe}
+                      onChangeTimeframe={setSelectedTimeframe}
+                      liveClock24h={liveClock24h}
+                      isScanning={isScanning}
+                      activeSignal={visibleActiveSignal}
+                      secondsLeft={visibleActiveSignal ? secondsLeft : 0}
+                      liveQuote={visibleActiveSignal ? liveQuote : null}
+                      apiExecutionLog={visibleActiveSignal || !isBrokerLocked ? apiExecutionLog : null}
+                      verifiedUid={verifiedUid}
+                      verifiedDeposit={verifiedDeposit}
+                      requiresVipUnlock={signalAccess.requiresVipUnlock}
+                      onOpenVerify={() => setIsVerifyModalOpen(true)}
+                      onGenerateSignal={handleGenerateSignal}
+                    />
+                  </div>
+
+                  <div className="space-y-6 lg:col-span-5">
+                    <MartingalePanel
+                      stepIndex={stepIndex}
+                      tradesPlaced={visibleSignals.length}
+                      tradesWon={visibleSignals.filter((s) => s.outcome === 'WIN').length}
+                      tradesLost={visibleSignals.filter((s) => s.outcome === 'LOSS').length}
+                      activeOutcome={visibleActiveSignal?.outcome ?? null}
+                    />
+
+                    <StrategyScanner
+                      activeSignal={visibleActiveSignal}
+                      recentSignals={visibleSignals}
+                      onViewAllHistory={() => handleSelectTab('history')}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {activeTab === 'history' && (
+                <HistoryView
+                  signals={visibleSignals}
+                  onClearHistory={() => {
+                    setSignals((prev) =>
+                      isBrokerLocked ? prev.filter((s) => s.broker !== effectiveBroker) : []
+                    );
+                    setActiveSignal(null);
+                    setNetPnl(0);
+                    setStepIndex(0);
+                    setLiveQuote(null);
+                    setApiExecutionLog(null);
+                  }}
+                  onGoToDashboard={() => handleSelectTab('dashboard')}
+                />
+              )}
+
+              {activeTab === 'analytics' && <AnalyticsView signals={visibleSignals} netPnl={visibleNetPnl} />}
+
+              {activeTab === 'settings' && (
+                <SettingsView
+                  verifiedBroker={verifiedBroker}
+                  verifiedUid={verifiedUid}
+                  verifiedDeposit={verifiedDeposit}
+                  onOpenVerify={() => setIsVerifyModalOpen(true)}
+                  onLogout={handleLogout}
+                />
+              )}
+            </>
           )}
-
-        {activeTab === 'dashboard' && (
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
-            <div className="lg:col-span-7">
-              <SignalDial
-                broker={broker}
-                onChangeBroker={handleChangeBroker}
-                pairs={pairs}
-                selectedPairId={selectedPairId}
-                onChangePair={setSelectedPairId}
-                timeframes={timeframes}
-                selectedTimeframe={selectedTimeframe}
-                onChangeTimeframe={setSelectedTimeframe}
-                liveClock24h={liveClock24h}
-                isScanning={isScanning}
-                activeSignal={activeSignal}
-                secondsLeft={secondsLeft}
-                liveQuote={liveQuote}
-                apiExecutionLog={apiExecutionLog}
-                verifiedUid={verifiedUid}
-                verifiedDeposit={verifiedDeposit}
-                requiresVipUnlock={signalAccess.requiresVipUnlock}
-                onOpenVerify={() => setIsVerifyModalOpen(true)}
-                onGenerateSignal={handleGenerateSignal}
-              />
-            </div>
-
-            <div className="space-y-6 lg:col-span-5">
-              <MartingalePanel
-                stepIndex={stepIndex}
-                tradesPlaced={signals.length}
-                tradesWon={signals.filter((s) => s.outcome === 'WIN').length}
-                tradesLost={signals.filter((s) => s.outcome === 'LOSS').length}
-                activeOutcome={activeSignal?.outcome ?? null}
-              />
-
-              <StrategyScanner
-                activeSignal={activeSignal}
-                recentSignals={signals}
-                onViewAllHistory={() => setActiveTab('history')}
-              />
-            </div>
-          </div>
-        )}
-
-        {activeTab === 'history' && (
-          <HistoryView
-            signals={signals}
-            onClearHistory={() => {
-              setSignals([]);
-              setActiveSignal(null);
-              setNetPnl(0);
-              setStepIndex(0);
-              setLiveQuote(null);
-              setApiExecutionLog(null);
-              setLastLog('Ready for live signals — 1x stake queued.');
-            }}
-            onGoToDashboard={() => setActiveTab('dashboard')}
-          />
-        )}
-
-        {activeTab === 'analytics' && <AnalyticsView signals={signals} netPnl={netPnl} />}
-
-        {activeTab === 'settings' && (
-          <SettingsView
-            verifiedBroker={verifiedBroker}
-            verifiedUid={verifiedUid}
-            verifiedDeposit={verifiedDeposit}
-            baseStake={baseStake}
-            onChangeBaseStake={setBaseStake}
-            payoutPercent={payoutPercent}
-            onChangePayoutPercent={setPayoutPercent}
-            soundEnabled={soundEnabled}
-            onToggleSound={() => setSoundEnabled((prev) => !prev)}
-            onOpenVerify={() => setIsVerifyModalOpen(true)}
-            onLogout={handleLogout}
-          />
-        )}
-      </main>
+        </main>
 
       {activeTab !== 'home' && (
-        <MobileBottomNav activeTab={activeTab} onSelectTab={setActiveTab} />
+        <MobileBottomNav activeTab={activeTab} onSelectTab={handleSelectTab} />
       )}
 
       <VerifyAccessModal
@@ -549,16 +704,11 @@ export function App() {
         onClose={() => setIsVerifyModalOpen(false)}
         verifiedUid={verifiedUid}
         verifiedDeposit={verifiedDeposit}
-        defaultBroker={broker}
-        onUidVerified={({ token, broker: b, uid, deposit }) => {
-          setAuthToken(token);
-          handleChangeBroker(b);
-          setVerifiedBroker(b);
-          setVerifiedUid(uid);
-          setVerifiedDeposit(deposit);
-        }}
+        defaultBroker={effectiveBroker}
+        onUidVerified={handleUidVerified}
       />
       </div>
+      )}
     </div>
   );
 }

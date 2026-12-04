@@ -10,6 +10,8 @@ import {
 
 interface SignalDialProps {
   broker: BrokerId;
+  availableBrokers: BrokerId[];
+  isBrokerLocked: boolean;
   onChangeBroker: (broker: BrokerId) => void;
   pairs: MarketPair[];
   selectedPairId: string;
@@ -32,6 +34,8 @@ interface SignalDialProps {
 
 export const SignalDial: React.FC<SignalDialProps> = ({
   broker,
+  availableBrokers,
+  isBrokerLocked,
   onChangeBroker,
   pairs,
   selectedPairId,
@@ -86,11 +90,16 @@ export const SignalDial: React.FC<SignalDialProps> = ({
           <select
             id="broker-select"
             value={broker}
+            disabled={isBrokerLocked}
             onChange={(e) => onChangeBroker(e.target.value as BrokerId)}
-            className="w-full rounded-lg border border-slate-700/80 bg-[#060d18] px-3 py-2.5 text-sm font-medium text-white focus:border-sky-500 focus:outline-none"
+            className="w-full rounded-lg border border-slate-700/80 bg-[#060d18] px-3 py-2.5 text-sm font-medium text-white focus:border-sky-500 focus:outline-none disabled:opacity-90 disabled:cursor-not-allowed"
           >
-            <option value="pocket_option">Pocket Option</option>
-            <option value="quotex">Quotex</option>
+            {availableBrokers.includes('pocket_option') && (
+              <option value="pocket_option">Pocket Option</option>
+            )}
+            {availableBrokers.includes('quotex') && (
+              <option value="quotex">Quotex</option>
+            )}
           </select>
         </div>
 

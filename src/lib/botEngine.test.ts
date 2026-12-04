@@ -11,6 +11,9 @@ import {
   getPairsForMarket,
   getTimeframesForBroker,
   getTimeframesForMarket,
+  getEffectiveBroker,
+  getAvailableBrokers,
+  filterSignalsByVerifiedBroker,
   canGenerateSignal,
   resolveSignalOutcome,
   formatClock24h,
@@ -180,4 +183,154 @@ test('broker pair catalogs match active Quotex & Pocket Option FX pairs without 
   assert.equal(qx[qx.length - 1].symbol, 'NZD/CHF');
   assert.equal(qx.some((p) => p.symbol.includes('BTC')), false);
   assert.equal(po.some((p) => p.symbol.includes('BTC')), false);
+});
+
+test('verified UID locks broker selection and filters visible signals strictly to that broker', () => {
+  assert.deepEqual(getAvailableBrokers(null, null), ['pocket_option', 'quotex']);
+  assert.deepEqual(getAvailableBrokers('quotex', 'QX20001'), ['quotex']);
+  assert.deepEqual(getAvailableBrokers('pocket_option', 'PO10001'), ['pocket_option']);
+
+  assert.equal(getEffectiveBroker('pocket_option', 'quotex', 'QX20001'), 'quotex');
+  assert.equal(getEffectiveBroker('quotex', 'pocket_option', 'PO10001'), 'pocket_option');
+  assert.equal(getEffectiveBroker('quotex', null, null), 'quotex');
+
+  const poPair = getPairsForBroker('pocket_option')[0];
+  const qxPair = getPairsForBroker('quotex')[0];
+  const tf = getTimeframesForBroker('quotex')[0];
+  const mixedSignals = [
+    generateTradingSignal({ pair: poPair, broker: 'pocket_option', timeframe: tf, seed: 0.2 }),
+    generateTradingSignal({ pair: qxPair, broker: 'quotex', timeframe: tf, seed: 0.7 }),
+  ];
+
+  const qxOnly = filterSignalsByVerifiedBroker(mixedSignals, 'quotex', 'QX20001');
+  assert.equal(qxOnly.length, 1);
+  assert.equal(qxOnly[0].broker, 'quotex');
+
+  const poOnly = filterSignalsByVerifiedBroker(mixedSignals, 'pocket_option', 'PO10001');
+  assert.equal(poOnly.length, 1);
+  assert.equal(poOnly[0].broker, 'pocket_option');
+});
+
+import { resolveAppSurface, evaluateConnectionHealth, getPageTransitionDelayMs } from './domainAndNetwork';
+
+test('domain routing separates www.taemryflux.online and www.taemryfluxadmin786.online', () => {
+  assert.equal(resolveAppSurface('www.taemryflux.online', '/', ''), 'main');
+  assert.equal(resolveAppSurface('www.taemryflux.online', '/admin', '?admin=1'), 'main');
+  assert.equal(resolveAppSurface('taemryflux.online', '/', ''), 'main');
+
+  assert.equal(resolveAppSurface('www.taemryfluxadmin786.online', '/', ''), 'admin');
+  assert.equal(resolveAppSurface('taemryfluxadmin786.online', '/', ''), 'admin');
+
+  assert.equal(resolveAppSurface('localhost', '/', ''), 'main');
+  assert.equal(resolveAppSurface('localhost', '/admin', ''), 'admin');
+  assert.equal(resolveAppSurface('localhost', '/', '?admin=1'), 'admin');
+});
+
+test('connection health shows Internet Error only when offline and slows page transitions when slow', () => {
+  const offline = evaluateConnectionHealth({
+    navigatorOnline: false,
+    healthOk: false,
+    latencyMs: null,
+  });
+  assert.equal(offline.status, 'offline');
+  assert.ok(offline.title.includes('Internet Error'));
+
+  const slow = evaluateConnectionHealth({
+    navigatorOnline: true,
+    healthOk: true,
+    latencyMs: 2450,
+  });
+  assert.equal(slow.status, 'slow');
+  assert.equal(slow.title, '');
+  assert.ok(getPageTransitionDelayMs(slow) > 0);
+
+  const slow2g = evaluateConnectionHealth({
+    navigatorOnline: true,
+    healthOk: true,
+    latencyMs: 300,
+    effectiveType: '2g',
+  });
+  assert.equal(slow2g.status, 'slow');
+  assert.ok(getPageTransitionDelayMs(slow2g) > 0);
+
+  const online = evaluateConnectionHealth({
+    navigatorOnline: true,
+    healthOk: true,
+    latencyMs: 95,
+  });
+  assert.equal(online.status, 'online');
+  assert.equal(getPageTransitionDelayMs(online), 0);
+});
+
+test('dynamic admin UID registry overrides verifyBrokerUid lookup cleanly', () => {
+  const dynamicRegistry = {
+    pocket_option: { PO99999: { deposit: 150 } },
+    quotex: { QX88888: { deposit: 25 } },
+  };
+  const poOk = verifyBrokerUid('pocket_option', 'po99999', dynamicRegistry);
+  assert.equal(poOk.ok, true);
+  assert.equal(poOk.deposit, 150);
+
+  const qxLow = verifyBrokerUid('quotex', 'qx88888', dynamicRegistry);
+  assert.equal(qxLow.ok, false);
+  assert.equal(qxLow.referralAccepted, true);
+  assert.equal(qxLow.deposit, 25);
+});
+
+import { createApiApp } from './createApiApp';
+
+test('admin API enforces both server-side admin email and passcode before granting access', async () => {
+  const prevEmail = process.env.ADMIN_EMAIL;
+  const prevPass = process.env.ADMIN_PASSCODE;
+  process.env.ADMIN_EMAIL = 'admin-test@example.com';
+  process.env.ADMIN_PASSCODE = 'secret-pass-786';
+
+  const app = createApiApp();
+  const server = app.listen(0);
+  try {
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const base = `http://127.0.0.1:${port}`;
+
+    const statusRes = await fetch(`${base}/api/admin/status`).then((r) => r.json());
+    assert.equal(statusRes.ok, true);
+    assert.equal(statusRes.needsSetup, false);
+
+    const wrongEmailRes = await fetch(`${base}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'other@example.com', passcode: 'secret-pass-786' }),
+    });
+    assert.equal(wrongEmailRes.status, 401);
+
+    const wrongPassRes = await fetch(`${base}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'admin-test@example.com', passcode: 'wrong' }),
+    });
+    assert.equal(wrongPassRes.status, 401);
+
+    const unauthUidsRes = await fetch(`${base}/api/admin/uids`);
+    assert.equal(unauthUidsRes.status, 401);
+
+    const okLoginRes = await fetch(`${base}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'ADMIN-TEST@example.com', passcode: 'secret-pass-786' }),
+    }).then((r) => r.json());
+    assert.equal(okLoginRes.ok, true);
+    assert.ok(typeof okLoginRes.token === 'string' && okLoginRes.token.length > 20);
+
+    const authUidsRes = await fetch(`${base}/api/admin/uids`, {
+      headers: { authorization: `Bearer ${okLoginRes.token}` },
+    }).then((r) => r.json());
+    assert.equal(authUidsRes.ok, true);
+    assert.ok(Array.isArray(authUidsRes.uids));
+  } finally {
+    server.close();
+    if (prevEmail === undefined) delete process.env.ADMIN_EMAIL;
+    else process.env.ADMIN_EMAIL = prevEmail;
+    if (prevPass === undefined) delete process.env.ADMIN_PASSCODE;
+    else process.env.ADMIN_PASSCODE = prevPass;
+  }
 });

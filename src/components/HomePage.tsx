@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowRight, Lock, ShieldCheck } from 'lucide-react';
 import { type BrokerId } from '../lib/botEngine';
 
@@ -7,7 +7,6 @@ interface HomePageProps {
   verifiedBroker: BrokerId | null;
   verifiedUid: string | null;
   verifiedDeposit: number;
-  liveClock24h: string;
   onStartBot: () => void;
   onOpenVerify: () => void;
   onUidVerified: (payload: { token: string; broker: BrokerId; uid: string; deposit: number }) => void;
@@ -18,7 +17,6 @@ export const HomePage: React.FC<HomePageProps> = ({
   verifiedBroker,
   verifiedUid,
   verifiedDeposit,
-  liveClock24h,
   onStartBot,
   onOpenVerify,
   onUidVerified,
@@ -28,6 +26,14 @@ export const HomePage: React.FC<HomePageProps> = ({
   const [referralAccepted, setReferralAccepted] = useState<boolean>(Boolean(verifiedUid));
   const [statusMsg, setStatusMsg] = useState<{ text: string; ok: boolean } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (verifiedUid && verifiedBroker) {
+      setSelectedBroker(verifiedBroker);
+      setUidInput(verifiedUid);
+      setReferralAccepted(true);
+    }
+  }, [verifiedBroker, verifiedUid]);
 
   const handleHomeVerifyUid = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -64,7 +70,10 @@ export const HomePage: React.FC<HomePageProps> = ({
       });
       setStatusMsg({ text: data.message, ok: true });
     } catch {
-      setStatusMsg({ text: 'Network error while verifying UID.', ok: false });
+      setStatusMsg({
+        text: 'Internet Error — No internet connection. Please check your connection and try again.',
+        ok: false,
+      });
     } finally {
       setIsSubmitting(false);
     }
@@ -72,23 +81,110 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   return (
     <div className="space-y-12 pb-8">
-      {/* 1. Hero Proposition + Direct UID Verification Gateway */}
-      <section className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-stretch pt-2">
-        <div className="flex flex-col justify-between rounded-xl border border-slate-800 bg-[#0b1628]/90 backdrop-blur-sm p-6 sm:p-8 lg:col-span-7">
+      {/* 1. Direct UID Verification Gateway (Top) + Hero Proposition (Below) */}
+      <section className="flex flex-col gap-6 pt-2">
+        {/* Direct UID Verification Card */}
+        <div
+          id="home-uid-verify"
+          className="flex flex-col justify-between rounded-xl border border-slate-800 bg-[#0b1628]/90 backdrop-blur-sm p-6 sm:p-7"
+        >
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-lg font-bold text-white">Enter UID</h2>
+              <span className="font-mono text-xs text-slate-400">Min. $50 Deposit</span>
+            </div>
+
+            <form onSubmit={handleHomeVerifyUid} className="mt-5 space-y-3">
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-12 md:items-end">
+                <div className="md:col-span-4">
+                  <label htmlFor="home-broker-select" className="block text-xs font-medium text-slate-300 mb-1">
+                    Platform
+                  </label>
+                  <select
+                    id="home-broker-select"
+                    value={selectedBroker}
+                    onChange={(e) => setSelectedBroker(e.target.value as BrokerId)}
+                    className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
+                  >
+                    <option value="pocket_option">Pocket Option</option>
+                    <option value="quotex">Quotex</option>
+                  </select>
+                </div>
+
+                <div className="md:col-span-5">
+                  <label htmlFor="home-uid-input" className="block text-xs font-medium text-slate-300 mb-1">
+                    UID
+                  </label>
+                  <input
+                    id="home-uid-input"
+                    type="text"
+                    value={uidInput}
+                    onChange={(e) => setUidInput(e.target.value)}
+                    placeholder="Enter your UID"
+                    className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2 font-mono text-sm text-white focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
+
+                <div className="md:col-span-3">
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="w-full rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-sky-500 disabled:opacity-60 cursor-pointer"
+                  >
+                    {isSubmitting ? 'Checking UID...' : 'Verify UID & Unlock VIP'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+
+          {statusMsg && (
+            <div
+              data-testid="home-uid-status"
+              role="status"
+              aria-live="polite"
+              className={`mt-3 rounded-lg border px-3 py-2 text-xs font-medium ${
+                statusMsg.ok
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                  : referralAccepted
+                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                  : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+              }`}
+            >
+              {statusMsg.text}
+            </div>
+          )}
+
+          {verifiedUid && (
+            <button
+              type="button"
+              onClick={onStartBot}
+              className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+            >
+              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+              <span>
+                VIP Active ({verifiedBroker === 'quotex' ? 'Quotex' : 'Pocket Option'} · {verifiedUid} · ${verifiedDeposit}) — Open Bot
+              </span>
+            </button>
+          )}
+        </div>
+
+        {/* Hero Overview Card (Below Enter UID) */}
+        <div className="flex flex-col justify-between rounded-xl border border-slate-800 bg-[#0b1628]/90 backdrop-blur-sm p-6 sm:p-8">
           <div>
             <p className="text-xs font-medium text-sky-300">
-              TAEMRY FLUX · Pocket Option &amp; Quotex · Live Time {liveClock24h}
+              TAEMRY FLUX · Pocket Option &amp; Quotex · VIP Signal Engine
             </p>
             <h1
               className="mt-3 font-display font-bold tracking-tight text-white max-w-2xl text-balance"
               style={{ fontSize: 'clamp(2rem, 3.6vw, 3.15rem)', lineHeight: 1.12 }}
             >
-              Automated OTC &amp; Live Signals Timed to the Second
+              Precision OTC &amp; Live Signal Bot for Smart Trading
             </h1>
             <p className="mt-4 max-w-2xl text-sm sm:text-base leading-relaxed text-slate-300">
-              TAEMRY FLUX monitors active OTC and Live forex pairs across Pocket Option and Quotex,
-              executes entries on live 24-hour market time, and settles every trade automatically with
-              real-time performance tracking. Enter your referral UID to unlock unlimited VIP signals.
+              TAEMRY FLUX analyzes active OTC and Live forex pairs across Pocket Option and Quotex
+              using multi-indicator confluence and settles every trade automatically with live
+              performance tracking. Enter your referral UID above to unlock unlimited VIP signals.
             </p>
           </div>
 
@@ -117,88 +213,6 @@ export const HomePage: React.FC<HomePageProps> = ({
               )}
             </button>
           </div>
-        </div>
-
-        {/* Direct UID Verification Card */}
-        <div
-          id="home-uid-verify"
-          className="flex flex-col justify-between rounded-xl border border-slate-800 bg-[#0b1628]/90 backdrop-blur-sm p-6 sm:p-7 lg:col-span-5"
-        >
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-display text-lg font-bold text-white">Enter UID</h2>
-              <span className="font-mono text-xs text-slate-400">Min. $50 Deposit</span>
-            </div>
-
-            <form onSubmit={handleHomeVerifyUid} className="mt-5 space-y-3">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="home-broker-select" className="block text-xs font-medium text-slate-300 mb-1">
-                    Platform
-                  </label>
-                  <select
-                    id="home-broker-select"
-                    value={selectedBroker}
-                    onChange={(e) => setSelectedBroker(e.target.value as BrokerId)}
-                    className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
-                  >
-                    <option value="pocket_option">Pocket Option</option>
-                    <option value="quotex">Quotex</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label htmlFor="home-uid-input" className="block text-xs font-medium text-slate-300 mb-1">
-                    UID
-                  </label>
-                  <input
-                    id="home-uid-input"
-                    type="text"
-                    value={uidInput}
-                    onChange={(e) => setUidInput(e.target.value)}
-                    placeholder="Enter your UID"
-                    className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2 font-mono text-sm text-white focus:border-sky-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className="w-full rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-sky-500 disabled:opacity-60 cursor-pointer"
-              >
-                {isSubmitting ? 'Checking UID...' : 'Verify UID & Unlock VIP'}
-              </button>
-            </form>
-          </div>
-
-          {statusMsg && (
-            <div
-              data-testid="home-uid-status"
-              role="status"
-              aria-live="polite"
-              className={`mt-3 rounded-lg border px-3 py-2 text-xs font-medium ${
-                statusMsg.ok
-                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                  : referralAccepted
-                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-                  : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
-              }`}
-            >
-              {statusMsg.text}
-            </div>
-          )}
-
-          {verifiedUid && (
-            <button
-              type="button"
-              onClick={onStartBot}
-              className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
-            >
-              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-              <span>VIP Active ({verifiedUid} · ${verifiedDeposit}) — Open Bot</span>
-            </button>
-          )}
         </div>
       </section>
 

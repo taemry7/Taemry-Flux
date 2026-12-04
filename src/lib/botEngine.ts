@@ -148,6 +148,38 @@ export function getTimeframesForBroker(broker: BrokerId): TimeframeOption[] {
   return broker === 'quotex' ? QUOTEX_TIMEFRAMES : POCKET_OPTION_TIMEFRAMES;
 }
 
+export function getEffectiveBroker(
+  selectedBroker: BrokerId,
+  verifiedBroker: BrokerId | null,
+  verifiedUid: string | null
+): BrokerId {
+  if (verifiedUid && verifiedBroker) {
+    return verifiedBroker;
+  }
+  return selectedBroker;
+}
+
+export function getAvailableBrokers(
+  verifiedBroker: BrokerId | null,
+  verifiedUid: string | null
+): BrokerId[] {
+  if (verifiedUid && verifiedBroker) {
+    return [verifiedBroker];
+  }
+  return ['pocket_option', 'quotex'];
+}
+
+export function filterSignalsByVerifiedBroker(
+  signals: TradingSignal[],
+  verifiedBroker: BrokerId | null,
+  verifiedUid: string | null
+): TradingSignal[] {
+  if (verifiedUid && verifiedBroker) {
+    return signals.filter((sig) => sig.broker === verifiedBroker);
+  }
+  return signals;
+}
+
 export function getAllTimeframes(): TimeframeOption[] {
   return TIMEFRAMES;
 }

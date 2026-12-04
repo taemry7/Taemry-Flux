@@ -80,7 +80,10 @@ export const VerifyAccessModal: React.FC<VerifyAccessModalProps> = ({
       });
       setStatusMsg({ text: data.message, ok: true });
     } catch {
-      setStatusMsg({ text: 'Network error verifying UID.', ok: false });
+      setStatusMsg({
+        text: 'Internet Error — No internet connection. Please check your connection and try again.',
+        ok: false,
+      });
     } finally {
       setIsSubmitting(false);
     }

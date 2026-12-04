@@ -35,7 +35,13 @@ export function isValidEmail(email: unknown): email is string {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 }
 
-export function verifyBrokerUid(broker: unknown, uid: unknown): {
+export type UidRegistryMap = Record<'pocket_option' | 'quotex', Record<string, { deposit: number }>>;
+
+export function verifyBrokerUid(
+  broker: unknown,
+  uid: unknown,
+  registry: UidRegistryMap = APPROVED_REFERRAL_UIDS
+): {
   ok: boolean;
   status: number;
   referralAccepted: boolean;
@@ -67,7 +73,7 @@ export function verifyBrokerUid(broker: unknown, uid: unknown): {
     };
   }
 
-  const brokerMap = APPROVED_REFERRAL_UIDS[cleanBroker];
+  const brokerMap = registry[cleanBroker] || {};
   const refData = Object.prototype.hasOwnProperty.call(brokerMap, cleanUid) ? brokerMap[cleanUid] : null;
   if (!refData) {
     return {
