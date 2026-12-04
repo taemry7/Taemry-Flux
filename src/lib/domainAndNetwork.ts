@@ -1,12 +1,32 @@
 export type AppSurface = 'main' | 'admin';
 
 export const MAIN_DOMAINS = new Set(['taemryflux.online', 'www.taemryflux.online']);
-export const ADMIN_DOMAINS = new Set(['taemryfluxadmin786.online', 'www.taemryfluxadmin786.online']);
+export const ADMIN_ROUTE_PATH = '/@mistrtaimur7';
 
-export function resolveAppSurface(hostname: string, pathname: string, search: string): AppSurface {
+function normalizeRoutePath(rawPath: string): string {
+  let decoded = rawPath || '/';
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // keep raw path if malformed encoding
+  }
+  return decoded.trim().replace(/\/+$/, '').toLowerCase() || '/';
+}
+
+export function resolveAppSurface(
+  hostname: string,
+  pathname: string,
+  search: string,
+  hash = ''
+): AppSurface {
   const cleanHost = (hostname || '').trim().toLowerCase().replace(/:\d+$/, '');
+  const cleanPath = normalizeRoutePath(pathname);
+  const cleanHashPath = normalizeRoutePath((hash || '').replace(/^#/, ''));
 
-  if (ADMIN_DOMAINS.has(cleanHost)) {
+  const isAdminPath = (p: string) =>
+    p === ADMIN_ROUTE_PATH || p.startsWith(`${ADMIN_ROUTE_PATH}/`);
+
+  if (isAdminPath(cleanPath) || isAdminPath(cleanHashPath)) {
     return 'admin';
   }
 
@@ -14,7 +34,6 @@ export function resolveAppSurface(hostname: string, pathname: string, search: st
     return 'main';
   }
 
-  const cleanPath = (pathname || '/').replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(search || '');
   if (cleanPath === '/admin' || params.get('admin') === '1') {
     return 'admin';

@@ -213,15 +213,21 @@ test('verified UID locks broker selection and filters visible signals strictly t
 
 import { resolveAppSurface, evaluateConnectionHealth, getPageTransitionDelayMs } from './domainAndNetwork';
 
-test('domain routing separates www.taemryflux.online and www.taemryfluxadmin786.online', () => {
+test('admin routing serves Admin Control on taemryflux.online/@mistrtaimur7 and keeps main public', () => {
   assert.equal(resolveAppSurface('www.taemryflux.online', '/', ''), 'main');
   assert.equal(resolveAppSurface('www.taemryflux.online', '/admin', '?admin=1'), 'main');
   assert.equal(resolveAppSurface('taemryflux.online', '/', ''), 'main');
+  assert.equal(resolveAppSurface('taemryflux.online', '/@mistrtaimur', ''), 'main');
+  assert.equal(resolveAppSurface('taemryfluxadmin786.online', '/', ''), 'main');
 
-  assert.equal(resolveAppSurface('www.taemryfluxadmin786.online', '/', ''), 'admin');
-  assert.equal(resolveAppSurface('taemryfluxadmin786.online', '/', ''), 'admin');
+  assert.equal(resolveAppSurface('taemryflux.online', '/@mistrtaimur7', ''), 'admin');
+  assert.equal(resolveAppSurface('www.taemryflux.online', '/@mistrtaimur7', ''), 'admin');
+  assert.equal(resolveAppSurface('www.taemryflux.online', '/@mistrtaimur7/', ''), 'admin');
+  assert.equal(resolveAppSurface('taemryflux.online', '/%40mistrtaimur7', ''), 'admin');
+  assert.equal(resolveAppSurface('taemryflux.online', '/', '', '#/@mistrtaimur7'), 'admin');
 
   assert.equal(resolveAppSurface('localhost', '/', ''), 'main');
+  assert.equal(resolveAppSurface('localhost', '/@mistrtaimur7', ''), 'admin');
   assert.equal(resolveAppSurface('localhost', '/admin', ''), 'admin');
   assert.equal(resolveAppSurface('localhost', '/', '?admin=1'), 'admin');
 });

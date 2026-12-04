@@ -12,7 +12,7 @@ import { VerifyAccessModal } from './components/VerifyAccessModal';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { NetworkStatusBanner } from './components/NetworkStatusBanner';
 import { AdminControlView } from './components/AdminControlView';
-import heroDeskImage from './assets/images/hero_taemry_desk_1796374268281.jpg';
+import { LiveCandlesBackground } from './components/LiveCandlesBackground';
 import {
   evaluateConnectionHealth,
   getPageTransitionDelayMs,
@@ -63,17 +63,41 @@ function loadPersistedTradingState(): {
 export function App() {
   const initialSaved = useRef(loadPersistedTradingState()).current;
 
-  const appSurface = (() => {
+  const [appSurface, setAppSurface] = useState<'main' | 'admin'>(() => {
     try {
       return resolveAppSurface(
         window.location.hostname,
         window.location.pathname,
-        window.location.search
+        window.location.search,
+        window.location.hash
       );
     } catch {
       return 'main';
     }
-  })();
+  });
+
+  useEffect(() => {
+    const syncSurface = () => {
+      try {
+        setAppSurface(
+          resolveAppSurface(
+            window.location.hostname,
+            window.location.pathname,
+            window.location.search,
+            window.location.hash
+          )
+        );
+      } catch {
+        setAppSurface('main');
+      }
+    };
+    window.addEventListener('popstate', syncSurface);
+    window.addEventListener('hashchange', syncSurface);
+    return () => {
+      window.removeEventListener('popstate', syncSurface);
+      window.removeEventListener('hashchange', syncSurface);
+    };
+  }, []);
 
   const [connectionReport, setConnectionReport] = useState<ConnectionHealthReport>(() =>
     evaluateConnectionHealth({
@@ -551,18 +575,7 @@ export function App() {
         appSurface === 'admin' || activeTab === 'home' ? 'pb-6 md:pb-10' : 'pb-20 md:pb-10'
       }`}
     >
-      <div
-        className="pointer-events-none fixed inset-0 z-0 bg-[#060d18]"
-        aria-hidden="true"
-      >
-        <img
-          src={heroDeskImage}
-          alt=""
-          referrerPolicy="no-referrer"
-          className="h-full w-full object-cover opacity-20"
-        />
-        <div className="absolute inset-0 bg-gradient-to-b from-[#060d18]/75 via-[#060d18]/80 to-[#060d18]/92" />
-      </div>
+      <LiveCandlesBackground />
 
       <NetworkStatusBanner
         report={connectionReport}
@@ -612,7 +625,6 @@ export function App() {
                   verifiedUid={verifiedUid}
                   verifiedDeposit={verifiedDeposit}
                   onStartBot={() => handleSelectTab('dashboard')}
-                  onOpenVerify={() => setIsVerifyModalOpen(true)}
                   onUidVerified={handleUidVerified}
                 />
               )}

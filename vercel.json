@@ -5,6 +5,14 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
+      "source": "/@mistrtaimur7",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/@mistrtaimur7/:path*",
+      "destination": "/index.html"
+    },
+    {
       "source": "/((?!api/|assets/|.*\\..*).*)",
       "destination": "/index.html"
     }
