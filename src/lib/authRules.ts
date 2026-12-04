@@ -63,7 +63,7 @@ export function verifyBrokerUid(broker: unknown, uid: unknown): {
       status: 400,
       referralAccepted: false,
       uidVerified: false,
-      message: 'Please enter your Trader UID.',
+      message: 'Please enter your UID.',
     };
   }
 
@@ -75,7 +75,7 @@ export function verifyBrokerUid(broker: unknown, uid: unknown): {
       status: 403,
       referralAccepted: false,
       uidVerified: false,
-      message: 'UID rejected. Yeh UID aap ke referral link se join nahi hui.',
+      message: 'UID rejected. This UID was not registered via the official referral link.',
     };
   }
 
@@ -89,7 +89,7 @@ export function verifyBrokerUid(broker: unknown, uid: unknown): {
       broker: cleanBroker,
       uid: cleanUid,
       deposit,
-      message: `Referral UID accepted! Ab apny broker account mein kam az kam $${MIN_DEPOSIT_USD} deposit karein to verify ho jay ga (Current: $${deposit}).`,
+      message: `Referral UID accepted! Please deposit at least $${MIN_DEPOSIT_USD} in your account to complete verification (Current: $${deposit}).`,
     };
   }
 
@@ -101,6 +101,6 @@ export function verifyBrokerUid(broker: unknown, uid: unknown): {
     broker: cleanBroker,
     uid: cleanUid,
     deposit,
-    message: `Referral UID accepted & $${deposit} deposit verified! VIP Unlimited unlock ho gaya hai.`,
+    message: `Referral UID accepted & $${deposit} deposit verified! VIP Unlimited is now unlocked.`,
   };
 }

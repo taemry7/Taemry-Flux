@@ -10,6 +10,7 @@ import { AnalyticsView } from './components/AnalyticsView';
 import { SettingsView } from './components/SettingsView';
 import { VerifyAccessModal } from './components/VerifyAccessModal';
 import { MobileBottomNav } from './components/MobileBottomNav';
+import heroDeskImage from './assets/images/hero_taemry_desk_1796374268281.jpg';
 import {
   applyMartingaleOutcome,
   calculateStake,
@@ -18,7 +19,7 @@ import {
   FREE_SIGNAL_LIMIT,
   generateTradingSignal,
   getPairsForBroker,
-  getAllTimeframes,
+  getTimeframesForBroker,
   resolveSignalOutcome,
   type BrokerId,
   type MarketPair,
@@ -85,10 +86,10 @@ export function App() {
   const [broker, setBroker] = useState<BrokerId>('pocket_option');
 
   const pairs = getPairsForBroker(broker);
-  const timeframes = getAllTimeframes();
+  const timeframes = getTimeframesForBroker(broker);
 
   const [selectedPairId, setSelectedPairId] = useState<string>('');
-  const [selectedTimeframe, setSelectedTimeframe] = useState<string>('1m');
+  const [selectedTimeframe, setSelectedTimeframe] = useState<string>('1 min');
   const [liveClock24h, setLiveClock24h] = useState<string>(() => formatClock24h(new Date()));
 
   const [isScanning, setIsScanning] = useState(false);
@@ -278,6 +279,13 @@ export function App() {
     if (selectedPairId && !nextPairs.some((p) => p.id === selectedPairId)) {
       setSelectedPairId('');
     }
+    const nextTimeframes = getTimeframesForBroker(nextBroker);
+    if (!nextTimeframes.some((t) => t.label === selectedTimeframe)) {
+      const defaultTf = nextTimeframes.find((t) => t.label === '1 min') ?? nextTimeframes[0];
+      if (defaultTf) {
+        setSelectedTimeframe(defaultTf.label);
+      }
+    }
   };
 
   const handleGenerateSignal = useCallback(() => {
@@ -356,7 +364,7 @@ export function App() {
             }
           })
           .catch(() => {
-            setApiExecutionLog(`Placed at ${clockStamp} (broker API offline).`);
+            setApiExecutionLog(`Placed at ${clockStamp} (API offline).`);
           });
       } else {
         setApiExecutionLog(`Signal placed at ${clockStamp} · Live Execution Active`);
@@ -399,45 +407,59 @@ export function App() {
 
   return (
     <div
-      className={`min-h-screen bg-[#060d18] text-slate-100 ${
+      className={`relative isolate min-h-screen text-slate-100 ${
         activeTab === 'home' ? 'pb-6 md:pb-10' : 'pb-20 md:pb-10'
       }`}
     >
-      <TopBar
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        verifiedBroker={verifiedBroker}
-        verifiedUid={verifiedUid}
-        verifiedDeposit={verifiedDeposit}
-        onOpenVerify={() => setIsVerifyModalOpen(true)}
-      />
+      <div
+        className="pointer-events-none fixed inset-0 z-0 bg-[#060d18]"
+        aria-hidden="true"
+      >
+        <img
+          src={heroDeskImage}
+          alt=""
+          referrerPolicy="no-referrer"
+          className="h-full w-full object-cover opacity-20"
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-[#060d18]/75 via-[#060d18]/80 to-[#060d18]/92" />
+      </div>
 
-      <MarketTicker
-        pairs={pairs}
-        selectedPairId={selectedPairId}
-        onSelectPair={handleSelectTickerPair}
-        interactive={activeTab !== 'home'}
-      />
+      <div className="relative z-10">
+        <TopBar
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          verifiedBroker={verifiedBroker}
+          verifiedUid={verifiedUid}
+          verifiedDeposit={verifiedDeposit}
+          onOpenVerify={() => setIsVerifyModalOpen(true)}
+        />
 
-      <main className="mx-auto max-w-7xl px-4 pt-6 sm:px-6">
-        {activeTab === 'home' && (
-          <HomePage
-            broker={broker}
-            verifiedBroker={verifiedBroker}
-            verifiedUid={verifiedUid}
-            verifiedDeposit={verifiedDeposit}
-            liveClock24h={liveClock24h}
-            onStartBot={() => setActiveTab('dashboard')}
-            onSelectTab={setActiveTab}
-            onUidVerified={({ token, broker: b, uid, deposit }) => {
-              setAuthToken(token);
-              handleChangeBroker(b);
-              setVerifiedBroker(b);
-              setVerifiedUid(uid);
-              setVerifiedDeposit(deposit);
-            }}
-          />
-        )}
+        <MarketTicker
+          pairs={pairs}
+          selectedPairId={selectedPairId}
+          onSelectPair={handleSelectTickerPair}
+          interactive={activeTab !== 'home'}
+        />
+
+        <main className="mx-auto max-w-7xl px-4 pt-6 sm:px-6">
+          {activeTab === 'home' && (
+            <HomePage
+              broker={broker}
+              verifiedBroker={verifiedBroker}
+              verifiedUid={verifiedUid}
+              verifiedDeposit={verifiedDeposit}
+              liveClock24h={liveClock24h}
+              onStartBot={() => setActiveTab('dashboard')}
+              onOpenVerify={() => setIsVerifyModalOpen(true)}
+              onUidVerified={({ token, broker: b, uid, deposit }) => {
+                setAuthToken(token);
+                handleChangeBroker(b);
+                setVerifiedBroker(b);
+                setVerifiedUid(uid);
+                setVerifiedDeposit(deposit);
+              }}
+            />
+          )}
 
         {activeTab === 'dashboard' && (
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
@@ -467,12 +489,11 @@ export function App() {
 
             <div className="space-y-6 lg:col-span-5">
               <MartingalePanel
-                baseStake={baseStake}
-                onChangeBaseStake={setBaseStake}
                 stepIndex={stepIndex}
-                netPnl={netPnl}
-                lastLog={lastLog}
-                onResetCycle={handleResetCycle}
+                tradesPlaced={signals.length}
+                tradesWon={signals.filter((s) => s.outcome === 'WIN').length}
+                tradesLost={signals.filter((s) => s.outcome === 'LOSS').length}
+                activeOutcome={activeSignal?.outcome ?? null}
               />
 
               <StrategyScanner
@@ -537,6 +558,7 @@ export function App() {
           setVerifiedDeposit(deposit);
         }}
       />
+      </div>
     </div>
   );
 }

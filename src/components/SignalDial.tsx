@@ -58,12 +58,16 @@ export const SignalDial: React.FC<SignalDialProps> = ({
   const isTradePending = activeSignal?.outcome === 'PENDING';
 
   const formatTimer = (sec: number) => {
-    const mins = Math.floor(sec / 60);
+    const hrs = Math.floor(sec / 3600);
+    const mins = Math.floor((sec % 3600) / 60);
     const rem = sec % 60;
+    if (hrs > 0) {
+      return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+    }
     return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
   };
 
-  const radius = 58;
+  const radius = 62;
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference * (1 - countdownRatio);
 
@@ -73,11 +77,11 @@ export const SignalDial: React.FC<SignalDialProps> = ({
 
   return (
     <section className="rounded-xl border border-slate-800 bg-[#0b1628] p-5 sm:p-6">
-      {/* Broker & Mixed OTC + Live Asset Pair Selectors */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      {/* Combined Broker, Asset Pair & Expiration Timeframe Dropdown Controls */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div>
           <label htmlFor="broker-select" className="block text-xs font-medium text-slate-400 mb-1.5">
-            Broker Platform
+            Platform
           </label>
           <select
             id="broker-select"
@@ -101,36 +105,31 @@ export const SignalDial: React.FC<SignalDialProps> = ({
             className="w-full min-h-[42px] rounded-lg border border-slate-700/80 bg-[#060d18] px-3 py-2.5 text-sm font-medium text-white focus:border-sky-500 focus:outline-none"
           />
         </div>
-      </div>
 
-      <div className="mt-4">
-        <span className="block text-xs font-medium text-slate-400 mb-1.5">Expiration Timeframe</span>
-        <div role="group" aria-label="Timeframe" className="grid grid-cols-3 gap-2 sm:flex sm:flex-wrap">
-          {timeframes.map((tf) => {
-            const active = tf.label === selectedTimeframe;
-            return (
-              <button
-                key={tf.label}
-                type="button"
-                onClick={() => onChangeTimeframe(tf.label)}
-                className={`rounded-lg px-3.5 py-2 text-xs font-mono font-semibold whitespace-nowrap transition-colors ${
-                  active
-                    ? 'bg-sky-500/20 text-sky-300 border border-sky-500/50'
-                    : 'bg-[#060d18] text-slate-400 border border-slate-800 hover:text-slate-200'
-                }`}
-              >
+        <div>
+          <label htmlFor="timeframe-select" className="block text-xs font-medium text-slate-400 mb-1.5">
+            Expiration Timeframe
+          </label>
+          <select
+            id="timeframe-select"
+            value={selectedTimeframe}
+            onChange={(e) => onChangeTimeframe(e.target.value)}
+            className="w-full rounded-lg border border-slate-700/80 bg-[#060d18] px-3 py-2.5 text-sm font-medium text-white focus:border-sky-500 focus:outline-none"
+          >
+            {timeframes.map((tf) => (
+              <option key={tf.label} value={tf.label}>
                 {tf.label}
-              </button>
-            );
-          })}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 
       {/* Central Signal Engine Focal Anchor */}
       <div className="mt-6 border-t border-slate-800/80 pt-6">
         <div className="flex flex-col items-center text-center">
-          <div className="relative flex h-44 w-44 items-center justify-center">
-            <svg className="h-44 w-44 -rotate-90" viewBox="0 0 140 140" aria-hidden="true">
+          <div className="relative flex h-52 w-52 items-center justify-center">
+            <svg className="h-52 w-52 -rotate-90" viewBox="0 0 140 140" aria-hidden="true">
               <circle
                 cx="70"
                 cy="70"
@@ -161,11 +160,13 @@ export const SignalDial: React.FC<SignalDialProps> = ({
               />
             </svg>
 
-            <div className="absolute inset-0 flex flex-col items-center justify-center px-5">
+            <div className="absolute inset-0 flex flex-col items-center justify-center px-6">
               {isScanning ? (
                 <>
                   <span className="text-xs font-medium text-sky-300">Scanning</span>
-                  <span className="mt-1 font-mono text-lg font-bold text-white">...</span>
+                  <span className="mt-1 font-mono text-sm font-bold tabular-nums text-white">
+                    {liveClock24h}
+                  </span>
                 </>
               ) : activeSignal ? (
                 <>
@@ -184,14 +185,16 @@ export const SignalDial: React.FC<SignalDialProps> = ({
                     )}
                     <span>{activeSignal.direction}</span>
                   </div>
-                  <span className="mt-0.5 font-mono text-[10px] tabular-nums text-slate-300">
-                    {activeSignal.entryPrice} · {formatClock24h(new Date(activeSignal.createdAt))}
+                  <span
+                    data-testid="dial-place-time"
+                    className="mt-1 rounded bg-sky-500/15 px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums text-sky-300"
+                  >
+                    Place at {formatClock24h(new Date(activeSignal.createdAt))}
                   </span>
-                  {liveQuote && (
-                    <span className="font-mono text-[11px] tabular-nums text-sky-300">
-                      Now {liveQuote}
-                    </span>
-                  )}
+                  <span className="mt-1 font-mono text-[10px] tabular-nums text-slate-400">
+                    Entry {activeSignal.entryPrice}
+                    {liveQuote ? ` · Now ${liveQuote}` : ''}
+                  </span>
                 </>
               ) : (
                 <>
@@ -199,7 +202,13 @@ export const SignalDial: React.FC<SignalDialProps> = ({
                   <span className="mt-1 font-display text-base font-semibold text-white">
                     {selectedPair ? selectedPair.symbol : 'Auto Scan'}
                   </span>
-                  <span className="mt-0.5 text-xs text-slate-400">
+                  <span
+                    data-testid="dial-standby-time"
+                    className="mt-1 font-mono text-xs font-semibold tabular-nums text-sky-300"
+                  >
+                    Time {liveClock24h}
+                  </span>
+                  <span className="mt-0.5 text-[11px] text-slate-400">
                     {verifiedUid ? 'VIP Unlimited' : 'Live Signal Ready'}
                   </span>
                 </>
@@ -279,9 +288,6 @@ export const SignalDial: React.FC<SignalDialProps> = ({
             >
               <p className="font-display text-sm font-bold text-amber-300">
                 VIP Verification Required
-              </p>
-              <p className="mt-1 text-xs text-slate-300">
-                Verify your broker referral UID ($50+ deposit) to unlock unlimited VIP signals.
               </p>
               <button
                 type="button"

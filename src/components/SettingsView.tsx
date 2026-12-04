@@ -34,7 +34,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <section className="rounded-xl border border-slate-800 bg-[#0b1628] p-5 sm:p-6">
         <h1 className="font-display text-lg font-bold text-white">UID &amp; $50 Deposit Access</h1>
         <p className="mt-1 text-xs text-slate-400">
-          Referral UID verification requires joining under our referral link and depositing at least $50 in your broker account.
+          Referral UID verification requires joining under our referral link and depositing at least $50 in your account.
         </p>
 
         <div className="mt-5 space-y-3 border-t border-slate-800 pt-4 text-sm">
@@ -45,7 +45,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </span>
           </div>
           <div className="flex items-center justify-between">
-            <span className="text-slate-400">Broker</span>
+            <span className="text-slate-400">Platform</span>
             <span className="font-semibold text-white">
               {verifiedBroker ? verifiedBroker.replace('_', ' ').toUpperCase() : '—'}
             </span>
@@ -75,7 +75,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {verifiedUid ? (
               <>
                 <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                <span>Update Broker UID</span>
+                <span>Update UID</span>
               </>
             ) : (
               <>
@@ -102,13 +102,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <section className="rounded-xl border border-slate-800 bg-[#0b1628] p-5 sm:p-6">
         <h2 className="font-display text-lg font-bold text-white">Bot &amp; Risk Preferences</h2>
         <p className="mt-1 text-xs text-slate-400">
-          Customize default Martingale stake, broker payout calculation, and signal audio alerts.
+          Customize default trade amount, payout calculation, and signal audio alerts.
         </p>
 
         <div className="mt-5 space-y-4">
           <div>
             <label htmlFor="settings-stake" className="block text-xs font-medium text-slate-300 mb-1.5">
-              Default Base Stake ($)
+              Default Trade Amount ($)
             </label>
             <input
               id="settings-stake"
@@ -126,7 +126,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div>
             <label htmlFor="settings-payout" className="block text-xs font-medium text-slate-300 mb-1.5">
-              Broker Payout Rate (%)
+              Payout Rate (%)
             </label>
             <input
               id="settings-payout"

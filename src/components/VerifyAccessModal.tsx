@@ -49,7 +49,7 @@ export const VerifyAccessModal: React.FC<VerifyAccessModalProps> = ({
     e.preventDefault();
     setStatusMsg(null);
     if (!uid.trim()) {
-      setStatusMsg({ text: 'Please enter your Trader UID.', ok: false });
+      setStatusMsg({ text: 'Please enter your UID.', ok: false });
       return;
     }
 
@@ -98,7 +98,7 @@ export const VerifyAccessModal: React.FC<VerifyAccessModalProps> = ({
           <div className="flex items-center gap-2.5">
             <ShieldCheck className="h-5 w-5 text-sky-400" aria-hidden="true" />
             <h2 id="verify-modal-title" className="font-display text-lg font-bold text-white">
-              Verify Broker UID &amp; $50 Deposit
+              Verify UID &amp; $50 Deposit
             </h2>
           </div>
           <button
@@ -149,19 +149,19 @@ export const VerifyAccessModal: React.FC<VerifyAccessModalProps> = ({
                 ? `Verified ($${verifiedDeposit})`
                 : referralAccepted && pendingDeposit !== null
                 ? `Deposit $${pendingDeposit} / $50`
-                : 'Deposit $50 in broker'}
+                : 'Deposit $50 in account'}
             </p>
           </div>
         </div>
 
         <form onSubmit={handleVerifyUid} className="mt-4 space-y-3">
           <p className="text-xs text-slate-400">
-            Sirf aapka <strong className="text-white">Trader UID</strong> darj hoga. Agar referral link se join hai to UID accept hogi, aur broker account mein <strong className="text-white">$50+ deposit</strong> par verify ho jay gi.
+            Enter your <strong className="text-white">UID</strong> only. Your UID is accepted if registered under our referral link and becomes verified once your account holds a <strong className="text-white">$50+ deposit</strong>.
           </p>
 
           <div>
             <label htmlFor="modal-broker" className="block text-xs font-medium text-slate-300 mb-1">
-              Select Broker
+              Select Platform
             </label>
             <select
               id="modal-broker"
@@ -176,14 +176,14 @@ export const VerifyAccessModal: React.FC<VerifyAccessModalProps> = ({
 
           <div>
             <label htmlFor="modal-uid" className="block text-xs font-medium text-slate-300 mb-1">
-              Trader UID Only
+              UID Only
             </label>
             <input
               id="modal-uid"
               type="text"
               value={uid}
               onChange={(e) => setUid(e.target.value)}
-              placeholder="Enter your Trader UID"
+              placeholder="Enter your UID"
               className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2.5 font-mono text-sm text-white focus:border-sky-500 focus:outline-none"
             />
           </div>

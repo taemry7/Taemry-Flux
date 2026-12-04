@@ -24,15 +24,11 @@ const NAV_ITEMS: { id: NavTab; label: string }[] = [
 export const TopBar: React.FC<TopBarProps> = ({
   activeTab,
   onSelectTab,
-  verifiedBroker,
-  verifiedUid,
-  verifiedDeposit,
-  onOpenVerify,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
 
   return (
-    <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#060d18]/95 backdrop-blur-md">
+    <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#060d18]/90 backdrop-blur-md">
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-8 px-4 py-3 sm:px-6">
         {/* Zone 1: Brand Wordmark */}
         <button
@@ -78,33 +74,6 @@ export const TopBar: React.FC<TopBarProps> = ({
             );
           })}
         </nav>
-
-        {/* Zone 3: Single Primary Action */}
-        <div className="flex shrink-0 items-center">
-          <button
-            type="button"
-            onClick={onOpenVerify}
-            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-sky-400 ${
-              verifiedUid
-                ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
-                : 'bg-sky-600 text-white hover:bg-sky-500'
-            }`}
-          >
-            {verifiedUid ? (
-              <>
-                <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>
-                  {verifiedUid} · ${verifiedDeposit}
-                </span>
-              </>
-            ) : (
-              <>
-                <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>{verifiedBroker ? 'Complete UID' : 'Verify Access'}</span>
-              </>
-            )}
-          </button>
-        </div>
       </div>
     </header>
   );

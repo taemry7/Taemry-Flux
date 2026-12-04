@@ -1,9 +1,12 @@
 {
-  "name": "apexsignal-ai-bot",
+  "name": "taemry-flux",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "VIP AI Trading Signal Bot & Martingale Engine with broker referral UID and $50 deposit verification.",
+  "description": "TAEMRY FLUX VIP Trading Signal Platform for Pocket Option and Quotex.",
+  "engines": {
+    "node": "22.x"
+  },
   "main": "server.ts",
   "scripts": {
     "dev": "tsx server.ts",

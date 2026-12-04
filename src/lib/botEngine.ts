@@ -101,14 +101,32 @@ export const QUOTEX_PAIRS: MarketPair[] = [
 
 export const MARKET_PAIRS: MarketPair[] = [...POCKET_OPTION_PAIRS, ...QUOTEX_PAIRS];
 
-export const TIMEFRAMES: TimeframeOption[] = [
-  { label: '15s', seconds: 15, markets: ['otc'] },
-  { label: '30s', seconds: 30, markets: ['otc'] },
-  { label: '1m', seconds: 60, markets: ['otc', 'live'] },
-  { label: '2m', seconds: 120, markets: ['otc', 'live'] },
-  { label: '5m', seconds: 300, markets: ['otc', 'live'] },
-  { label: '15m', seconds: 900, markets: ['otc', 'live'] },
+export const POCKET_OPTION_TIMEFRAMES: TimeframeOption[] = [
+  { label: '3 sec', seconds: 3, markets: ['otc'] },
+  { label: '15 sec', seconds: 15, markets: ['otc'] },
+  { label: '30 sec', seconds: 30, markets: ['otc'] },
+  { label: '1 min', seconds: 60, markets: ['otc', 'live'] },
+  { label: '3 min', seconds: 180, markets: ['otc', 'live'] },
+  { label: '5 min', seconds: 300, markets: ['otc', 'live'] },
+  { label: '30 min', seconds: 1800, markets: ['otc', 'live'] },
+  { label: '1 hour', seconds: 3600, markets: ['otc', 'live'] },
 ];
+
+export const QUOTEX_TIMEFRAMES: TimeframeOption[] = [
+  { label: '5 sec', seconds: 5, markets: ['otc'] },
+  { label: '10 sec', seconds: 10, markets: ['otc'] },
+  { label: '15 sec', seconds: 15, markets: ['otc'] },
+  { label: '30 sec', seconds: 30, markets: ['otc'] },
+  { label: '1 min', seconds: 60, markets: ['otc', 'live'] },
+  { label: '2 min', seconds: 120, markets: ['otc', 'live'] },
+  { label: '5 min', seconds: 300, markets: ['otc', 'live'] },
+  { label: '10 min', seconds: 600, markets: ['otc', 'live'] },
+  { label: '15 min', seconds: 900, markets: ['otc', 'live'] },
+  { label: '30 min', seconds: 1800, markets: ['otc', 'live'] },
+  { label: '1 hour', seconds: 3600, markets: ['otc', 'live'] },
+];
+
+export const TIMEFRAMES: TimeframeOption[] = QUOTEX_TIMEFRAMES;
 
 export const STRATEGY_NAMES = [
   'RSI Divergence',
@@ -124,6 +142,10 @@ export function getPairsForBroker(broker: BrokerId): MarketPair[] {
 
 export function getAllPairs(): MarketPair[] {
   return MARKET_PAIRS;
+}
+
+export function getTimeframesForBroker(broker: BrokerId): TimeframeOption[] {
+  return broker === 'quotex' ? QUOTEX_TIMEFRAMES : POCKET_OPTION_TIMEFRAMES;
 }
 
 export function getAllTimeframes(): TimeframeOption[] {

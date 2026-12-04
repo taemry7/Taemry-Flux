@@ -9,6 +9,7 @@ import {
   getAllTimeframes,
   getPairsForBroker,
   getPairsForMarket,
+  getTimeframesForBroker,
   getTimeframesForMarket,
   canGenerateSignal,
   resolveSignalOutcome,
@@ -115,7 +116,25 @@ test('mixed OTC+LIVE catalog and 3/3 100%-win free trial before VIP unlock', () 
   const allTfs = getAllTimeframes();
   assert.ok(allPairs.some((p) => p.market === 'otc'));
   assert.ok(allPairs.some((p) => p.market === 'live'));
-  assert.equal(allTfs.length, 6);
+  assert.equal(allTfs.length, 11);
+
+  const poTfs = getTimeframesForBroker('pocket_option').map((t) => t.label);
+  assert.deepEqual(poTfs, ['3 sec', '15 sec', '30 sec', '1 min', '3 min', '5 min', '30 min', '1 hour']);
+
+  const qxTfs = getTimeframesForBroker('quotex').map((t) => t.label);
+  assert.deepEqual(qxTfs, [
+    '5 sec',
+    '10 sec',
+    '15 sec',
+    '30 sec',
+    '1 min',
+    '2 min',
+    '5 min',
+    '10 min',
+    '15 min',
+    '30 min',
+    '1 hour',
+  ]);
 
   // Free trial slots 1..3 for unverified user
   assert.equal(FREE_SIGNAL_LIMIT, 3);
