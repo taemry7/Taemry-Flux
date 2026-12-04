@@ -8,8 +8,12 @@ const DEFAULT_REFERRAL_LINKS: Record<BrokerId, string> = {
 };
 
 const PAYOUT_CHOICES = [92, 93, 94, 95] as const;
-const LIVE_METRICS_STORAGE_KEY = 'taemry_flux_live_metrics_v4';
+const LIVE_METRICS_STORAGE_KEY = 'taemry_flux_live_metrics_v5';
 const ONE_MINUTE_MS = 60 * 1000;
+const BASE_ACTIVE_USERS = 250;
+const BASE_EARNED_USD = 5880.54;
+const MIN_EARNED_STEP_USD = 0.92;
+const MAX_EARNED_STEP_USD = 5;
 
 function getLocalDayKey(date: Date = new Date()): string {
   const y = date.getFullYear();
@@ -22,6 +26,21 @@ function getRandomInt(min: number, max: number): number {
   return Math.floor(Math.random() * (max - min + 1)) + min;
 }
 
+function getRandomDollarAmount(min: number, max: number): number {
+  const cents = getRandomInt(Math.round(min * 100), Math.round(max * 100));
+  return +(cents / 100).toFixed(2);
+}
+
+function formatEarnedUsd(value: number): string {
+  if (Number.isInteger(value)) {
+    return value.toLocaleString('en-US');
+  }
+  return value.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
 function loadInitialLiveMetrics(): {
   tradersCount: number;
   lastTraderDay: string;
@@ -31,9 +50,9 @@ function loadInitialLiveMetrics(): {
   const todayKey = getLocalDayKey();
   const nowMs = Date.now();
   const fallback = {
-    tradersCount: 100,
+    tradersCount: BASE_ACTIVE_USERS,
     lastTraderDay: todayKey,
-    earnedUsd: 1833,
+    earnedUsd: BASE_EARNED_USD,
     lastEarnedTickMs: nowMs,
   };
   try {
@@ -43,11 +62,15 @@ function loadInitialLiveMetrics(): {
       return fallback;
     }
     const parsed = JSON.parse(raw) as Partial<typeof fallback>;
-    let tradersCount =
-      typeof parsed.tradersCount === 'number' && parsed.tradersCount >= 100
-        ? Math.floor(parsed.tradersCount)
-        : 100;
-    let lastTraderDay = typeof parsed.lastTraderDay === 'string' ? parsed.lastTraderDay : todayKey;
+    const hasCurrentTraderBase =
+      typeof parsed.tradersCount === 'number' && parsed.tradersCount >= BASE_ACTIVE_USERS;
+    let tradersCount = hasCurrentTraderBase
+      ? Math.floor(parsed.tradersCount as number)
+      : BASE_ACTIVE_USERS;
+    let lastTraderDay =
+      hasCurrentTraderBase && typeof parsed.lastTraderDay === 'string'
+        ? parsed.lastTraderDay
+        : todayKey;
     if (lastTraderDay !== todayKey) {
       const prevTime = Date.parse(`${lastTraderDay}T00:00:00`);
       const curTime = Date.parse(`${todayKey}T00:00:00`);
@@ -61,12 +84,15 @@ function loadInitialLiveMetrics(): {
       lastTraderDay = todayKey;
     }
 
-    let earnedUsd =
-      typeof parsed.earnedUsd === 'number' && parsed.earnedUsd >= 1833
-        ? Math.floor(parsed.earnedUsd)
-        : 1833;
+    const hasCurrentEarnedBase =
+      typeof parsed.earnedUsd === 'number' && parsed.earnedUsd >= BASE_EARNED_USD;
+    let earnedUsd = hasCurrentEarnedBase
+      ? +Number(parsed.earnedUsd).toFixed(2)
+      : BASE_EARNED_USD;
     let lastEarnedTickMs =
-      typeof parsed.lastEarnedTickMs === 'number' && parsed.lastEarnedTickMs > 0
+      hasCurrentEarnedBase &&
+      typeof parsed.lastEarnedTickMs === 'number' &&
+      parsed.lastEarnedTickMs > 0
         ? parsed.lastEarnedTickMs
         : nowMs;
 
@@ -74,7 +100,9 @@ function loadInitialLiveMetrics(): {
     if (intervalsElapsed > 0) {
       const steps = Math.min(120, intervalsElapsed);
       for (let i = 0; i < steps; i += 1) {
-        earnedUsd += getRandomInt(1, 25);
+        earnedUsd = +(
+          earnedUsd + getRandomDollarAmount(MIN_EARNED_STEP_USD, MAX_EARNED_STEP_USD)
+        ).toFixed(2);
       }
       lastEarnedTickMs += intervalsElapsed * ONE_MINUTE_MS;
     }
@@ -118,14 +146,13 @@ interface HomePageProps {
 }
 
 export const HomePage: React.FC<HomePageProps> = ({
-  broker,
   verifiedBroker,
   verifiedUid,
   verifiedDeposit,
   onStartBot,
   onUidVerified,
 }) => {
-  const [selectedBroker, setSelectedBroker] = useState<BrokerId>(verifiedBroker || broker);
+  const [selectedBroker, setSelectedBroker] = useState<BrokerId | ''>(verifiedBroker || '');
   const [uidInput, setUidInput] = useState<string>(verifiedUid || '');
   const [referralLinks, setReferralLinks] = useState<Record<BrokerId, string>>(DEFAULT_REFERRAL_LINKS);
   const [copiedBroker, setCopiedBroker] = useState<BrokerId | null>(null);
@@ -138,6 +165,22 @@ export const HomePage: React.FC<HomePageProps> = ({
   const [earnedUsd, setEarnedUsd] = useState<number>(initialMetrics.earnedUsd);
   const lastEarnedTickRef = useRef<number>(initialMetrics.lastEarnedTickMs);
   const [payoutRate, setPayoutRate] = useState<number>(92);
+  const [redirectSeconds, setRedirectSeconds] = useState<number | null>(null);
+  const onStartBotRef = useRef(onStartBot);
+  onStartBotRef.current = onStartBot;
+
+  useEffect(() => {
+    if (redirectSeconds === null) return;
+    if (redirectSeconds <= 0) {
+      setRedirectSeconds(null);
+      onStartBotRef.current();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setRedirectSeconds((prev) => (prev !== null ? prev - 1 : null));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [redirectSeconds]);
 
   useEffect(() => {
     const payoutTimer = window.setInterval(() => {
@@ -155,12 +198,14 @@ export const HomePage: React.FC<HomePageProps> = ({
         const steps = Math.min(120, completedMinutes);
         let addedTotal = 0;
         for (let i = 0; i < steps; i += 1) {
-          addedTotal += getRandomInt(1, 25);
+          addedTotal = +(
+            addedTotal + getRandomDollarAmount(MIN_EARNED_STEP_USD, MAX_EARNED_STEP_USD)
+          ).toFixed(2);
         }
         const nextTickMs = lastEarnedTickRef.current + completedMinutes * ONE_MINUTE_MS;
         lastEarnedTickRef.current = nextTickMs;
         setEarnedUsd((prev) => {
-          const next = prev + addedTotal;
+          const next = +(prev + addedTotal).toFixed(2);
           try {
             const raw = window.localStorage.getItem(LIVE_METRICS_STORAGE_KEY);
             const parsed = raw ? JSON.parse(raw) : {};
@@ -248,6 +293,15 @@ export const HomePage: React.FC<HomePageProps> = ({
   const handleHomeVerifyUid = async (e: React.FormEvent) => {
     e.preventDefault();
     setStatusMsg(null);
+    setRedirectSeconds(null);
+
+    if (!selectedBroker) {
+      setStatusMsg({
+        text: 'Please select a Platform (Pocket Option or Quotex) first.',
+        ok: false,
+      });
+      return;
+    }
 
     if (!uidInput.trim()) {
       setStatusMsg({ text: 'Please enter your UID first.', ok: false });
@@ -269,6 +323,9 @@ export const HomePage: React.FC<HomePageProps> = ({
           text: data.message || 'UID verification failed.',
           ok: false,
         });
+        if (data.referralAccepted) {
+          setRedirectSeconds(5);
+        }
         return;
       }
 
@@ -279,7 +336,11 @@ export const HomePage: React.FC<HomePageProps> = ({
         deposit: data.deposit,
         multiBroker: Boolean(data.multiBroker),
       });
-      setStatusMsg({ text: data.message, ok: true });
+      setStatusMsg({
+        text: 'VIP is now unlocked for Pocket Option & Quotex. Opening Bot...',
+        ok: true,
+      });
+      setRedirectSeconds(5);
     } catch {
       setStatusMsg({
         text: 'Internet Error — No internet connection. Please check your connection and try again.',
@@ -290,10 +351,11 @@ export const HomePage: React.FC<HomePageProps> = ({
     }
   };
 
-  const activeReferralUrl = referralLinks[selectedBroker];
+  const activeReferralUrl = selectedBroker ? referralLinks[selectedBroker] : '';
   const activeBrokerLabel = selectedBroker === 'quotex' ? 'Quotex' : 'Pocket Option';
 
   const handleCopyReferralLink = async () => {
+    if (!selectedBroker || !activeReferralUrl) return;
     try {
       if (navigator.clipboard && window.isSecureContext) {
         await navigator.clipboard.writeText(activeReferralUrl);
@@ -342,57 +404,60 @@ export const HomePage: React.FC<HomePageProps> = ({
                   aria-label="Platform"
                   value={selectedBroker}
                   onChange={(e) => {
-                    setSelectedBroker(e.target.value as BrokerId);
+                    setSelectedBroker(e.target.value as BrokerId | '');
                     setCopiedBroker(null);
                   }}
                   className="w-full rounded-lg border border-slate-700 bg-[#060d18] px-3 py-2.5 text-sm text-white focus:border-sky-500 focus:outline-none"
                 >
+                  <option value="">None</option>
                   <option value="pocket_option">Pocket Option</option>
                   <option value="quotex">Quotex</option>
                 </select>
               </div>
 
-              <div
-                data-testid="home-referral-link-box"
-                className="flex flex-col gap-2.5 rounded-lg border border-sky-500/30 bg-[#060d18]/90 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="min-w-0">
-                  <div className="text-[11px] font-semibold text-sky-300">
-                    {activeBrokerLabel} Referral Link — Create account &amp; paste your 8–9 digit UID below
-                  </div>
-                  <a
-                    href={activeReferralUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="mt-0.5 inline-flex max-w-full items-center gap-1 truncate font-mono text-xs text-slate-300 underline decoration-slate-600 underline-offset-2 hover:text-white"
-                  >
-                    <span className="truncate">{activeReferralUrl}</span>
-                    <ExternalLink className="h-3 w-3 shrink-0 text-sky-400" aria-hidden="true" />
-                  </a>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => void handleCopyReferralLink()}
-                  className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                    copiedBroker === selectedBroker
-                      ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                      : 'border-slate-700 bg-slate-800/80 text-slate-200 hover:border-sky-500/60 hover:text-white'
-                  }`}
+              {selectedBroker && (
+                <div
+                  data-testid="home-referral-link-box"
+                  className="flex flex-col gap-2.5 rounded-lg border border-sky-500/30 bg-[#060d18]/90 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
                 >
-                  {copiedBroker === selectedBroker ? (
-                    <>
-                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Copied!</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Copy Link</span>
-                    </>
-                  )}
-                </button>
-              </div>
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold text-sky-300">
+                      {activeBrokerLabel} Referral Link — Create account &amp; paste your 8–9 digit UID below
+                    </div>
+                    <a
+                      href={activeReferralUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-0.5 inline-flex max-w-full items-center gap-1 truncate font-mono text-xs text-slate-300 underline decoration-slate-600 underline-offset-2 hover:text-white"
+                    >
+                      <span className="truncate">{activeReferralUrl}</span>
+                      <ExternalLink className="h-3 w-3 shrink-0 text-sky-400" aria-hidden="true" />
+                    </a>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyReferralLink()}
+                    className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                      copiedBroker === selectedBroker
+                        ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                        : 'border-slate-700 bg-slate-800/80 text-slate-200 hover:border-sky-500/60 hover:text-white'
+                    }`}
+                  >
+                    {copiedBroker === selectedBroker ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Copied!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Copy Link</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end">
                 <div className="sm:col-span-7">
@@ -439,7 +504,12 @@ export const HomePage: React.FC<HomePageProps> = ({
                   : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
               }`}
             >
-              {statusMsg.text}
+              <span>{statusMsg.text}</span>
+              {!statusMsg.ok && redirectSeconds !== null && (
+                <span className="ml-1.5 font-mono font-bold">
+                  Opening Bot Terminal in {redirectSeconds}s...
+                </span>
+              )}
             </div>
           )}
 
@@ -447,7 +517,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             <button
               type="button"
               onClick={onStartBot}
-              className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs font-bold text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+              className="hidden mt-3 w-full items-center justify-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs font-bold text-amber-300 hover:bg-amber-500/25 cursor-pointer"
             >
               <span>Open Bot (Free Trial · VIP Locked until $50+ Deposit)</span>
             </button>
@@ -457,7 +527,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             <button
               type="button"
               onClick={onStartBot}
-              className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+              className="hidden mt-3 w-full items-center justify-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
             >
               <ShieldCheck className="h-4 w-4" aria-hidden="true" />
               <span>
@@ -486,7 +556,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 
         <div className="px-4 py-6 sm:px-5 lg:px-6">
           <div className="flex flex-wrap items-baseline gap-2 font-mono text-3xl font-bold tabular-nums text-emerald-400">
-            <span>${earnedUsd.toLocaleString('en-US')}+</span>
+            <span>${formatEarnedUsd(earnedUsd)}+</span>
             <span className="hidden items-center gap-1.5 text-xs font-semibold text-emerald-300">
               Live
             </span>

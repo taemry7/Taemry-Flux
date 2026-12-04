@@ -1,13 +1,24 @@
+import { formatTimeInTimezone } from './timezone';
+
 export type MarketMode = 'otc' | 'live';
 export type BrokerId = 'pocket_option' | 'quotex';
 export type SignalDirection = 'CALL' | 'PUT';
 export type SignalOutcome = 'PENDING' | 'WIN' | 'LOSS';
 
+export type AssetCategory =
+  | 'Currencies'
+  | 'Cryptocurrency'
+  | 'Commodities'
+  | 'Stocks'
+  | 'Indices';
+
 export interface MarketPair {
   id: string;
   symbol: string;
   market: MarketMode;
+  category: AssetCategory;
   payout: number;
+  available: boolean;
   basePrice: number;
   decimals: number;
   bias: SignalDirection;
@@ -37,6 +48,7 @@ export interface TradingSignal {
   payout: number;
   entryPrice: string;
   createdAt: string;
+  entryTime: string;
   outcome: SignalOutcome;
   stakeUsed?: number;
   stepMultiplier?: number;
@@ -55,49 +67,320 @@ export const MULTIPLIERS = [1, 2, 4, 8] as const;
 export const DEFAULT_PAYOUT_RATE = 0.85;
 export const FREE_SIGNAL_LIMIT = 3;
 
-export const POCKET_OPTION_PAIRS: MarketPair[] = [
-  { id: 'po-eurusd-otc', symbol: 'EUR/USD', market: 'otc', payout: 92, basePrice: 1.0542, decimals: 4, bias: 'CALL' },
-  { id: 'po-gbpusd-otc', symbol: 'GBP/USD', market: 'otc', payout: 92, basePrice: 1.2715, decimals: 4, bias: 'PUT' },
-  { id: 'po-usdjpy-otc', symbol: 'USD/JPY', market: 'otc', payout: 92, basePrice: 150.18, decimals: 2, bias: 'CALL' },
-  { id: 'po-audcad-otc', symbol: 'AUD/CAD', market: 'otc', payout: 92, basePrice: 0.9045, decimals: 4, bias: 'CALL' },
-  { id: 'po-eurjpy-otc', symbol: 'EUR/JPY', market: 'otc', payout: 92, basePrice: 158.32, decimals: 2, bias: 'PUT' },
-  { id: 'po-gbpjpy-otc', symbol: 'GBP/JPY', market: 'otc', payout: 92, basePrice: 190.95, decimals: 2, bias: 'CALL' },
-  { id: 'po-cadjpy-otc', symbol: 'CAD/JPY', market: 'otc', payout: 92, basePrice: 106.84, decimals: 2, bias: 'CALL' },
-  { id: 'po-usdchf-otc', symbol: 'USD/CHF', market: 'otc', payout: 92, basePrice: 0.8845, decimals: 4, bias: 'PUT' },
-  { id: 'po-nzdusd-otc', symbol: 'NZD/USD', market: 'otc', payout: 92, basePrice: 0.5875, decimals: 4, bias: 'CALL' },
-  { id: 'po-audusd-otc', symbol: 'AUD/USD', market: 'otc', payout: 92, basePrice: 0.6435, decimals: 4, bias: 'PUT' },
-  { id: 'po-eurgbp-otc', symbol: 'EUR/GBP', market: 'otc', payout: 91, basePrice: 0.8291, decimals: 4, bias: 'CALL' },
-  { id: 'po-usdcad-otc', symbol: 'USD/CAD', market: 'otc', payout: 91, basePrice: 1.4062, decimals: 4, bias: 'PUT' },
-  { id: 'po-usdpkr-otc', symbol: 'USD/PKR', market: 'otc', payout: 90, basePrice: 278.45, decimals: 2, bias: 'PUT' },
-  { id: 'po-eurusd-live', symbol: 'EUR/USD', market: 'live', payout: 88, basePrice: 1.0542, decimals: 4, bias: 'CALL' },
-  { id: 'po-gbpusd-live', symbol: 'GBP/USD', market: 'live', payout: 86, basePrice: 1.2715, decimals: 4, bias: 'PUT' },
-  { id: 'po-usdjpy-live', symbol: 'USD/JPY', market: 'live', payout: 87, basePrice: 150.18, decimals: 2, bias: 'CALL' },
-  { id: 'po-eurjpy-live', symbol: 'EUR/JPY', market: 'live', payout: 85, basePrice: 158.32, decimals: 2, bias: 'CALL' },
-  { id: 'po-gbpjpy-live', symbol: 'GBP/JPY', market: 'live', payout: 84, basePrice: 190.95, decimals: 2, bias: 'PUT' },
+type BrokerAssetSeed = readonly [
+  rawName: string,
+  payout: number | null,
+  category: AssetCategory,
+  basePrice?: number,
+  decimals?: number,
 ];
 
-export const QUOTEX_PAIRS: MarketPair[] = [
-  { id: 'qx-usdmxn-otc', symbol: 'USD/MXN', market: 'otc', payout: 92, basePrice: 20.32, decimals: 4, bias: 'PUT' },
-  { id: 'qx-usdpkr-otc', symbol: 'USD/PKR', market: 'otc', payout: 92, basePrice: 278.45, decimals: 2, bias: 'PUT' },
-  { id: 'qx-cadchf-otc', symbol: 'CAD/CHF', market: 'otc', payout: 91, basePrice: 0.6291, decimals: 4, bias: 'CALL' },
-  { id: 'qx-nzdjpy-otc', symbol: 'NZD/JPY', market: 'otc', payout: 91, basePrice: 88.24, decimals: 2, bias: 'CALL' },
-  { id: 'qx-usdbdt-otc', symbol: 'USD/BDT', market: 'otc', payout: 91, basePrice: 119.55, decimals: 2, bias: 'CALL' },
-  { id: 'qx-eurgbp-live', symbol: 'EUR/GBP', market: 'live', payout: 90, basePrice: 0.8291, decimals: 4, bias: 'CALL' },
-  { id: 'qx-eurjpy-live', symbol: 'EUR/JPY', market: 'live', payout: 90, basePrice: 158.32, decimals: 2, bias: 'CALL' },
-  { id: 'qx-usdbrl-otc', symbol: 'USD/BRL', market: 'otc', payout: 89, basePrice: 6.04, decimals: 4, bias: 'PUT' },
-  { id: 'qx-usdars-otc', symbol: 'USD/ARS', market: 'otc', payout: 89, basePrice: 1012.5, decimals: 2, bias: 'CALL' },
-  { id: 'qx-usdegp-otc', symbol: 'USD/EGP', market: 'otc', payout: 89, basePrice: 49.68, decimals: 2, bias: 'CALL' },
-  { id: 'qx-usdzar-otc', symbol: 'USD/ZAR', market: 'otc', payout: 89, basePrice: 18.12, decimals: 4, bias: 'PUT' },
-  { id: 'qx-usdngn-otc', symbol: 'USD/NGN', market: 'otc', payout: 86, basePrice: 1658.4, decimals: 2, bias: 'CALL' },
-  { id: 'qx-gbpjpy-live', symbol: 'GBP/JPY', market: 'live', payout: 85, basePrice: 190.95, decimals: 2, bias: 'PUT' },
-  { id: 'qx-eurusd-live', symbol: 'EUR/USD', market: 'live', payout: 82, basePrice: 1.0542, decimals: 4, bias: 'PUT' },
-  { id: 'qx-usdidr-otc', symbol: 'USD/IDR', market: 'otc', payout: 82, basePrice: 15890.0, decimals: 1, bias: 'CALL' },
-  { id: 'qx-nzdcad-otc', symbol: 'NZD/CAD', market: 'otc', payout: 81, basePrice: 0.8261, decimals: 4, bias: 'CALL' },
-  { id: 'qx-audnzd-otc', symbol: 'AUD/NZD', market: 'otc', payout: 80, basePrice: 1.0954, decimals: 4, bias: 'CALL' },
-  { id: 'qx-gbpusd-live', symbol: 'GBP/USD', market: 'live', payout: 80, basePrice: 1.2715, decimals: 4, bias: 'PUT' },
-  { id: 'qx-usdphp-otc', symbol: 'USD/PHP', market: 'otc', payout: 79, basePrice: 58.62, decimals: 2, bias: 'CALL' },
-  { id: 'qx-nzdchf-otc', symbol: 'NZD/CHF', market: 'otc', payout: 77, basePrice: 0.5196, decimals: 4, bias: 'PUT' },
-];
+function inferPriceSpec(
+  symbol: string,
+  category: AssetCategory,
+  explicitBase?: number,
+  explicitDecimals?: number
+): { basePrice: number; decimals: number } {
+  if (typeof explicitBase === 'number' && typeof explicitDecimals === 'number') {
+    return { basePrice: explicitBase, decimals: explicitDecimals };
+  }
+  if (category === 'Currencies') {
+    if (symbol.endsWith('/JPY') || symbol.endsWith('/HUF') || symbol.endsWith('/IDR') || symbol.endsWith('/COP')) {
+      return { basePrice: 150.25, decimals: 2 };
+    }
+    return { basePrice: 1.085, decimals: 4 };
+  }
+  if (category === 'Cryptocurrency') return { basePrice: 245.5, decimals: 2 };
+  if (category === 'Commodities') return { basePrice: 82.4, decimals: 2 };
+  if (category === 'Stocks') return { basePrice: 185.2, decimals: 2 };
+  return { basePrice: 5420.5, decimals: 2 };
+}
+
+function makeBrokerPairs(prefix: 'po' | 'qx', seeds: BrokerAssetSeed[]): MarketPair[] {
+  return seeds
+    .map(([rawName, payout, category, explicitBase, explicitDecimals], idx): MarketPair => {
+      const isOtc = /(\s*\(OTC\)|\s+OTC)$/i.test(rawName.trim());
+      const market: MarketMode = isOtc ? 'otc' : 'live';
+      const symbol = rawName.replace(/(\s*\(OTC\)|\s+OTC)$/i, '').trim();
+      const slug = symbol.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      const { basePrice, decimals } = inferPriceSpec(symbol, category, explicitBase, explicitDecimals);
+      const available = payout !== null && payout > 0;
+      return {
+        id: `${prefix}-${slug}-${market}`,
+        symbol,
+        market,
+        category,
+        payout: available ? payout : 0,
+        available,
+        basePrice,
+        decimals,
+        bias: idx % 2 === 0 ? 'CALL' : 'PUT',
+      };
+    })
+    .sort((a, b) => (b.available ? b.payout : -1) - (a.available ? a.payout : -1));
+}
+
+export const POCKET_OPTION_PAIRS: MarketPair[] = makeBrokerPairs('po', [
+  // Currencies (75)
+  ['GBP/CHF', 20, 'Currencies', 1.1214, 4],
+  ['KES/USD OTC', 25, 'Currencies', 0.0077, 5],
+  ['EUR/CHF', 29, 'Currencies', 0.9318, 4],
+  ['EUR/TRY OTC', 33, 'Currencies', 36.48, 3],
+  ['AUD/JPY', 38, 'Currencies', 97.45, 2],
+  ['USD/CHF', 38, 'Currencies', 0.8845, 4],
+  ['USD/CAD OTC', 39, 'Currencies', 1.4062, 4],
+  ['BHD/CNY OTC', 44, 'Currencies', 19.24, 4],
+  ['USD/CLP OTC', 45, 'Currencies', 975.4, 2],
+  ['EUR/GBP OTC', 47, 'Currencies', 0.8291, 4],
+  ['EUR/JPY', 48, 'Currencies', 158.32, 2],
+  ['GBP/AUD', 48, 'Currencies', 1.9765, 4],
+  ['MAD/USD OTC', 49, 'Currencies', 0.0998, 4],
+  ['CHF/NOK OTC', 50, 'Currencies', 12.52, 4],
+  ['EUR/USD', 50, 'Currencies', 1.0542, 4],
+  ['LBP/USD OTC', 52, 'Currencies', 0.0001, 5],
+  ['GBP/JPY', 54, 'Currencies', 190.95, 2],
+  ['NZD/JPY OTC', 57, 'Currencies', 88.24, 2],
+  ['CAD/JPY OTC', 58, 'Currencies', 106.84, 2],
+  ['CAD/CHF', 60, 'Currencies', 0.6291, 4],
+  ['SAR/CNY OTC', 62, 'Currencies', 1.935, 4],
+  ['ZAR/USD OTC', 66, 'Currencies', 0.0552, 4],
+  ['CHF/JPY OTC', 67, 'Currencies', 169.75, 2],
+  ['USD/IDR OTC', 67, 'Currencies', 15890.0, 1],
+  ['USD/RUB OTC', 67, 'Currencies', 104.2, 2],
+  ['USD/CHF OTC', 68, 'Currencies', 0.8845, 4],
+  ['NGN/USD OTC', 69, 'Currencies', 0.0006, 5],
+  ['USD/MXN OTC', 69, 'Currencies', 20.32, 4],
+  ['AUD/USD', 70, 'Currencies', 0.6435, 4],
+  ['EUR/USD OTC', 70, 'Currencies', 1.0542, 4],
+  ['EUR/CHF OTC', 71, 'Currencies', 0.9318, 4],
+  ['GBP/AUD OTC', 73, 'Currencies', 1.9765, 4],
+  ['GBP/JPY OTC', 73, 'Currencies', 190.95, 2],
+  ['GBP/USD', 73, 'Currencies', 1.2715, 4],
+  ['YER/USD OTC', 74, 'Currencies', 0.004, 5],
+  ['AUD/NZD OTC', 76, 'Currencies', 1.0954, 4],
+  ['USD/CAD', 76, 'Currencies', 1.4062, 4],
+  ['EUR/GBP', 78, 'Currencies', 0.8291, 4],
+  ['USD/SGD OTC', 78, 'Currencies', 1.3425, 4],
+  ['NZD/USD OTC', 79, 'Currencies', 0.5875, 4],
+  ['TND/USD OTC', 79, 'Currencies', 0.3168, 4],
+  ['AUD/CHF', 80, 'Currencies', 0.5692, 4],
+  ['USD/ARS OTC', 80, 'Currencies', 1012.5, 2],
+  ['CAD/CHF OTC', 81, 'Currencies', 0.6291, 4],
+  ['CAD/JPY', 81, 'Currencies', 106.84, 2],
+  ['CHF/JPY', 81, 'Currencies', 169.75, 2],
+  ['USD/MYR OTC', 81, 'Currencies', 4.442, 4],
+  ['AED/CNY OTC', 82, 'Currencies', 1.976, 4],
+  ['AUD/JPY OTC', 82, 'Currencies', 97.45, 2],
+  ['EUR/HUF OTC', 82, 'Currencies', 413.2, 2],
+  ['USD/JPY', 84, 'Currencies', 150.18, 2],
+  ['GBP/CAD', 85, 'Currencies', 1.7878, 4],
+  ['USD/DZD OTC', 85, 'Currencies', 133.8, 2],
+  ['AUD/CAD', 86, 'Currencies', 0.9045, 4],
+  ['AUD/CHF OTC', 86, 'Currencies', 0.5692, 4],
+  ['AUD/USD OTC', 86, 'Currencies', 0.6435, 4],
+  ['USD/BRL OTC', 88, 'Currencies', 6.04, 4],
+  ['USD/EGP OTC', 89, 'Currencies', 49.68, 2],
+  ['USD/PKR OTC', 89, 'Currencies', 278.45, 2],
+  ['AUD/CAD OTC', 92, 'Currencies', 0.9045, 4],
+  ['EUR/JPY OTC', 92, 'Currencies', 158.32, 2],
+  ['EUR/NZD OTC', 92, 'Currencies', 1.794, 4],
+  ['EUR/RUB OTC', 92, 'Currencies', 109.85, 2],
+  ['GBP/USD OTC', 92, 'Currencies', 1.2715, 4],
+  ['JOD/CNY OTC', 92, 'Currencies', 10.22, 4],
+  ['OMR/CNY OTC', 92, 'Currencies', 18.84, 4],
+  ['QAR/CNY OTC', 92, 'Currencies', 1.992, 4],
+  ['UAH/USD OTC', 92, 'Currencies', 0.0241, 4],
+  ['USD/BDT OTC', 92, 'Currencies', 119.55, 2],
+  ['USD/CNH OTC', 92, 'Currencies', 7.265, 4],
+  ['USD/COP OTC', 92, 'Currencies', 4415.0, 1],
+  ['USD/INR OTC', 92, 'Currencies', 84.68, 2],
+  ['USD/JPY OTC', 92, 'Currencies', 150.18, 2],
+  ['USD/PHP OTC', 92, 'Currencies', 58.62, 2],
+  ['USD/THB OTC', 92, 'Currencies', 34.18, 2],
+
+  // Cryptocurrency (23)
+  ['BCH/EUR', 15, 'Cryptocurrency', 486.2, 2],
+  ['BCH/GBP', 15, 'Cryptocurrency', 403.5, 2],
+  ['BCH/JPY', 15, 'Cryptocurrency', 76980.0, 1],
+  ['BTC/GBP', 15, 'Cryptocurrency', 76450.0, 1],
+  ['BTC/JPY', 15, 'Cryptocurrency', 14580000.0, 0],
+  ['Bitcoin', 15, 'Cryptocurrency', 97250.0, 1],
+  ['Chainlink', 15, 'Cryptocurrency', 24.15, 2],
+  ['Dogecoin OTC', 23, 'Cryptocurrency', 0.418, 4],
+  ['Dash', 25, 'Cryptocurrency', 52.8, 2],
+  ['Toncoin OTC', 26, 'Cryptocurrency', 6.42, 3],
+  ['Solana OTC', 27, 'Cryptocurrency', 236.4, 2],
+  ['Bitcoin ETF OTC', 33, 'Cryptocurrency', 54.85, 2],
+  ['Chainlink OTC', 39, 'Cryptocurrency', 24.15, 2],
+  ['Ethereum', 40, 'Cryptocurrency', 3840.5, 2],
+  ['Polygon OTC', 55, 'Cryptocurrency', 0.624, 4],
+  ['Cardano OTC', 67, 'Cryptocurrency', 1.18, 3],
+  ['BNB OTC', 68, 'Cryptocurrency', 712.4, 2],
+  ['Polkadot OTC', 79, 'Cryptocurrency', 9.84, 3],
+  ['Ethereum OTC', 81, 'Cryptocurrency', 3840.5, 2],
+  ['Avalanche OTC', 92, 'Cryptocurrency', 51.35, 2],
+  ['Bitcoin OTC', 92, 'Cryptocurrency', 97250.0, 1],
+  ['Litecoin OTC', 92, 'Cryptocurrency', 132.4, 2],
+  ['TRON OTC', 92, 'Cryptocurrency', 0.318, 4],
+
+  // Commodities (10)
+  ['Natural Gas', null, 'Commodities', 3.12, 3],
+  ['Palladium spot', null, 'Commodities', 986.5, 2],
+  ['Palladium spot OTC', null, 'Commodities', 986.5, 2],
+  ['Platinum spot', null, 'Commodities', 944.2, 2],
+  ['Brent Oil', null, 'Commodities', 72.45, 2],
+  ['WTI Crude Oil', null, 'Commodities', 68.75, 2],
+  ['XAG/EUR', null, 'Commodities', 29.65, 2],
+  ['Silver', null, 'Commodities', 31.25, 2],
+  ['XAU/EUR', null, 'Commodities', 2504.8, 2],
+  ['Gold', null, 'Commodities', 2642.5, 2],
+
+  // Stocks (40)
+  ['Netflix OTC', 33, 'Stocks', 912.4, 2],
+  ['Marathon Digital Holdings OTC', 35, 'Stocks', 25.6, 2],
+  ['VIX OTC', 37, 'Stocks', 13.45, 2],
+  ['American Express OTC', 43, 'Stocks', 301.2, 2],
+  ['Johnson & Johnson OTC', 43, 'Stocks', 152.8, 2],
+  ['Boeing Company OTC', 50, 'Stocks', 156.4, 2],
+  ['Amazon OTC', 50, 'Stocks', 218.5, 2],
+  ['FedEx OTC', 50, 'Stocks', 284.1, 2],
+  ['Citigroup Inc OTC', 64, 'Stocks', 71.25, 2],
+  ['VISA OTC', 65, 'Stocks', 312.6, 2],
+  ['GameStop Corp OTC', 66, 'Stocks', 27.8, 2],
+  ['ExxonMobil OTC', 67, 'Stocks', 114.9, 2],
+  ['Pfizer Inc OTC', 69, 'Stocks', 25.4, 2],
+  ['Advanced Micro Devices OTC', 69, 'Stocks', 141.7, 2],
+  ['Alibaba OTC', 71, 'Stocks', 85.9, 2],
+  ['Cisco OTC', 72, 'Stocks', 59.1, 2],
+  ['FACEBOOK INC OTC', 75, 'Stocks', 612.8, 2],
+  ['Coinbase Global OTC', 76, 'Stocks', 324.5, 2],
+  ["McDonald's OTC", 80, 'Stocks', 294.3, 2],
+  ['Palantir Technologies OTC', 80, 'Stocks', 71.8, 2],
+  ['Apple OTC', 85, 'Stocks', 242.6, 2],
+  ['Intel OTC', 92, 'Stocks', 22.45, 2],
+  ['Microsoft OTC', 92, 'Stocks', 442.1, 2],
+  ['Tesla OTC', 92, 'Stocks', 357.9, 2],
+  ['Intel', null, 'Stocks', 22.45, 2],
+  ['Cisco', null, 'Stocks', 59.1, 2],
+  ['ExxonMobil', null, 'Stocks', 114.9, 2],
+  ['Apple', null, 'Stocks', 242.6, 2],
+  ['American Express', null, 'Stocks', 301.2, 2],
+  ['Boeing Company', null, 'Stocks', 156.4, 2],
+  ['FACEBOOK INC', null, 'Stocks', 612.8, 2],
+  ['Johnson & Johnson', null, 'Stocks', 152.8, 2],
+  ['JPMorgan Chase & Co', null, 'Stocks', 246.2, 2],
+  ["McDonald's", null, 'Stocks', 294.3, 2],
+  ['Microsoft', null, 'Stocks', 442.1, 2],
+  ['Pfizer Inc', null, 'Stocks', 25.4, 2],
+  ['Tesla', null, 'Stocks', 357.9, 2],
+  ['Alibaba', null, 'Stocks', 85.9, 2],
+  ['Citigroup Inc', null, 'Stocks', 71.25, 2],
+  ['Netflix', null, 'Stocks', 912.4, 2],
+
+  // Indices (24)
+  ['AUS 200', 37, 'Indices', 8462.5, 1],
+  ['100GBP', 45, 'Indices', 8342.1, 1],
+  ['100GBP OTC', 45, 'Indices', 8342.1, 1],
+  ['CAC 40', 45, 'Indices', 7385.4, 1],
+  ['D30/EUR', 45, 'Indices', 20245.0, 1],
+  ['D30EUR OTC', 45, 'Indices', 20245.0, 1],
+  ['DJI30', 45, 'Indices', 44820.0, 1],
+  ['DJI30 OTC', 45, 'Indices', 44820.0, 1],
+  ['E35EUR OTC', 45, 'Indices', 11960.0, 1],
+  ['E50/EUR', 45, 'Indices', 4952.8, 1],
+  ['E50EUR OTC', 45, 'Indices', 4952.8, 1],
+  ['F40EUR OTC', 45, 'Indices', 7385.4, 1],
+  ['HONG KONG 33', 45, 'Indices', 19780.0, 1],
+  ['JPN225', 45, 'Indices', 39240.0, 1],
+  ['JPN225 OTC', 45, 'Indices', 39240.0, 1],
+  ['US100', 45, 'Indices', 21465.0, 1],
+  ['US100 OTC', 45, 'Indices', 21465.0, 1],
+  ['SP500', 45, 'Indices', 6075.5, 1],
+  ['SP500 OTC', 45, 'Indices', 6075.5, 1],
+  ['AEX 25', null, 'Indices', 892.4, 1],
+  ['E35EUR', null, 'Indices', 11960.0, 1],
+  ['F40/EUR', null, 'Indices', 7385.4, 1],
+  ['SMI 20', null, 'Indices', 11780.0, 1],
+  ['AUS 200 OTC', null, 'Indices', 8462.5, 1],
+]);
+
+export const QUOTEX_PAIRS: MarketPair[] = makeBrokerPairs('qx', [
+  // Currencies (40: 21 OTC + 19 LIVE)
+  ['USD/ARS (OTC)', 91, 'Currencies', 1012.5, 2],
+  ['USD/MXN (OTC)', 92, 'Currencies', 20.32, 4],
+  ['USD/PKR (OTC)', 92, 'Currencies', 278.45, 2],
+  ['USD/BDT (OTC)', 91, 'Currencies', 119.55, 2],
+  ['USD/EGP (OTC)', 89, 'Currencies', 49.68, 2],
+  ['USD/NGN (OTC)', 87, 'Currencies', 1658.4, 2],
+  ['NZD/JPY (OTC)', 91, 'Currencies', 88.24, 2],
+  ['USD/ZAR (OTC)', 89, 'Currencies', 18.12, 4],
+  ['CAD/CHF (OTC)', 90, 'Currencies', 0.6291, 4],
+  ['AUD/NZD (OTC)', 88, 'Currencies', 1.0954, 4],
+  ['USD/BRL (OTC)', 90, 'Currencies', 6.04, 4],
+  ['USD/IDR (OTC)', 86, 'Currencies', 15890.0, 1],
+  ['GBP/NZD (OTC)', 89, 'Currencies', 2.164, 4],
+  ['USD/PHP (OTC)', 86, 'Currencies', 58.62, 2],
+  ['NZD/CAD (OTC)', 87, 'Currencies', 0.8261, 4],
+  ['NZD/CHF (OTC)', 85, 'Currencies', 0.5196, 4],
+  ['USD/COP (OTC)', 89, 'Currencies', 4415.0, 1],
+  ['USD/DZD (OTC)', 88, 'Currencies', 133.8, 2],
+  ['USD/INR (OTC)', 92, 'Currencies', 84.68, 2],
+  ['NZD/USD (OTC)', 90, 'Currencies', 0.5875, 4],
+  ['EUR/NZD (OTC)', 89, 'Currencies', 1.794, 4],
+  ['AUD/JPY', 84, 'Currencies', 97.45, 2],
+  ['EUR/CAD', 82, 'Currencies', 1.4825, 4],
+  ['AUD/CAD', 83, 'Currencies', 0.9045, 4],
+  ['AUD/CHF', 81, 'Currencies', 0.5692, 4],
+  ['GBP/USD', 88, 'Currencies', 1.2715, 4],
+  ['EUR/USD', 90, 'Currencies', 1.0542, 4],
+  ['GBP/JPY', 86, 'Currencies', 190.95, 2],
+  ['EUR/GBP', 87, 'Currencies', 0.8291, 4],
+  ['EUR/JPY', 88, 'Currencies', 158.32, 2],
+  ['EUR/AUD', 83, 'Currencies', 1.6385, 4],
+  ['GBP/CAD', 82, 'Currencies', 1.7878, 4],
+  ['GBP/AUD', 84, 'Currencies', 1.9765, 4],
+  ['USD/JPY', 89, 'Currencies', 150.18, 2],
+  ['AUD/USD', 85, 'Currencies', 0.6435, 4],
+  ['GBP/CHF', 80, 'Currencies', 1.1214, 4],
+  ['CHF/JPY', 82, 'Currencies', 169.75, 2],
+  ['EUR/CHF', 81, 'Currencies', 0.9318, 4],
+  ['USD/CAD', 85, 'Currencies', 1.4062, 4],
+  ['CAD/JPY', 83, 'Currencies', 106.84, 2],
+
+  // Crypto (16 OTC)
+  ['Polkadot (OTC)', 88, 'Cryptocurrency', 9.84, 3],
+  ['Toncoin (OTC)', 87, 'Cryptocurrency', 6.42, 3],
+  ['Axie Infinity (OTC)', 85, 'Cryptocurrency', 8.15, 2],
+  ['Ethereum Classic (OTC)', 86, 'Cryptocurrency', 34.2, 2],
+  ['Trump (OTC)', 89, 'Cryptocurrency', 24.6, 2],
+  ['Bitcoin (OTC)', 92, 'Cryptocurrency', 97250.0, 1],
+  ['Ripple (OTC)', 90, 'Cryptocurrency', 2.42, 3],
+  ['Solana (OTC)', 91, 'Cryptocurrency', 236.4, 2],
+  ['Bitcoin Cash (OTC)', 88, 'Cryptocurrency', 524.5, 2],
+  ['Ethereum (OTC)', 91, 'Cryptocurrency', 3840.5, 2],
+  ['Cosmos (OTC)', 86, 'Cryptocurrency', 9.12, 3],
+  ['Chainlink (OTC)', 87, 'Cryptocurrency', 24.15, 2],
+  ['Binance Coin (OTC)', 90, 'Cryptocurrency', 712.4, 2],
+  ['Avalanche (OTC)', 89, 'Cryptocurrency', 51.35, 2],
+  ['Zcash (OTC)', 85, 'Cryptocurrency', 62.4, 2],
+  ['Litecoin (OTC)', 90, 'Cryptocurrency', 132.4, 2],
+
+  // Commodities (4 OTC)
+  ['UKBrent (OTC)', 88, 'Commodities', 72.45, 2],
+  ['USCrude (OTC)', 89, 'Commodities', 68.75, 2],
+  ['Silver (OTC)', 90, 'Commodities', 31.25, 2],
+  ['Gold (OTC)', 92, 'Commodities', 2642.5, 2],
+
+  // Stocks (8 LIVE)
+  ['S&P/ASX 200', 78, 'Stocks', 8462.5, 1],
+  ['CAC 40', 80, 'Stocks', 7385.4, 1],
+  ['FTSE 100', 82, 'Stocks', 8342.1, 1],
+  ['IBEX 35', 79, 'Stocks', 11960.0, 1],
+  ['Nikkei 225', 83, 'Stocks', 39240.0, 1],
+  ['EURO STOXX 50', 81, 'Stocks', 4952.8, 1],
+  ['FTSE China A50 Index', 77, 'Stocks', 13480.0, 1],
+  ['Hong Kong 50', 80, 'Stocks', 19780.0, 1],
+]);
 
 export const MARKET_PAIRS: MarketPair[] = [...POCKET_OPTION_PAIRS, ...QUOTEX_PAIRS];
 
@@ -192,11 +475,8 @@ export function getTimeframesForMarket(market: MarketMode): TimeframeOption[] {
   return TIMEFRAMES.filter((t) => t.markets.includes(market));
 }
 
-export function formatClock24h(date: Date = new Date()): string {
-  const hh = String(date.getHours()).padStart(2, '0');
-  const mm = String(date.getMinutes()).padStart(2, '0');
-  const ss = String(date.getSeconds()).padStart(2, '0');
-  return `${hh}:${mm}:${ss}`;
+export function formatClock24h(date: Date = new Date(), timeZone?: string): string {
+  return formatTimeInTimezone(date, timeZone);
 }
 
 export function canGenerateSignal(params: {
@@ -311,6 +591,17 @@ export function applyMartingaleOutcome(
   };
 }
 
+export function computeScheduledEntryTime(now: Date, durationSeconds: number): Date {
+  if (durationSeconds < 60) {
+    return new Date(now.getTime());
+  }
+  const leadMs = 5000;
+  const candidateBaseMs = now.getTime() + leadMs;
+  const stepMs = 60000;
+  const nextBoundaryMs = Math.ceil(candidateBaseMs / stepMs) * stepMs;
+  return new Date(nextBoundaryMs);
+}
+
 export function generateTradingSignal(params: {
   pair: MarketPair;
   broker: BrokerId;
@@ -324,6 +615,7 @@ export function generateTradingSignal(params: {
   const strength = Math.round(78 + normalizedSeed * 18); // 78% - 96%
   const priceOffset = (normalizedSeed - 0.5) * (pair.basePrice * 0.0025);
   const entryPrice = (pair.basePrice + priceOffset).toFixed(pair.decimals);
+  const scheduledEntry = computeScheduledEntryTime(now, timeframe.seconds);
 
   const strategies: StrategyCheck[] = STRATEGY_NAMES.map((name, idx) => {
     const score = (normalizedSeed * 10 + idx * 1.7) % 3;
@@ -345,6 +637,7 @@ export function generateTradingSignal(params: {
     payout: pair.payout,
     entryPrice,
     createdAt: now.toISOString(),
+    entryTime: scheduledEntry.toISOString(),
     outcome: 'PENDING',
     strategies,
   };

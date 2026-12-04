@@ -5,12 +5,14 @@ import { formatClock24h, STRATEGY_NAMES, type StrategyCheck, type TradingSignal 
 interface StrategyScannerProps {
   activeSignal: TradingSignal | null;
   recentSignals: TradingSignal[];
+  timeZone?: string;
   onViewAllHistory: () => void;
 }
 
 export const StrategyScanner: React.FC<StrategyScannerProps> = ({
   activeSignal,
   recentSignals,
+  timeZone,
   onViewAllHistory,
 }) => {
   const strategies: StrategyCheck[] = activeSignal
@@ -20,7 +22,7 @@ export const StrategyScanner: React.FC<StrategyScannerProps> = ({
   const formatTime = (iso: string) => {
     try {
       const parsed = new Date(iso);
-      return Number.isNaN(parsed.getTime()) ? '--:--:--' : formatClock24h(parsed);
+      return Number.isNaN(parsed.getTime()) ? '--:--:--' : formatClock24h(parsed, timeZone);
     } catch {
       return '--:--:--';
     }
@@ -84,7 +86,7 @@ export const StrategyScanner: React.FC<StrategyScannerProps> = ({
                     </span>
                   </div>
                   <div className="mt-0.5 text-slate-400 tabular-nums">
-                    {sig.timeframe} · {sig.strength}% · {formatTime(sig.createdAt)}
+                    {sig.timeframe} · {sig.strength}% · {formatTime(sig.entryTime || sig.createdAt)}
                   </div>
                 </div>
 

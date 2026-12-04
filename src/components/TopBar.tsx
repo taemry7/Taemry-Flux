@@ -14,7 +14,6 @@ interface TopBarProps {
 }
 
 const NAV_ITEMS: { id: NavTab; label: string }[] = [
-  { id: 'home', label: 'Home' },
   { id: 'dashboard', label: 'Bot' },
   { id: 'history', label: 'History' },
   { id: 'analytics', label: 'Analytics' },

@@ -20,6 +20,7 @@ import {
   FREE_SIGNAL_LIMIT,
 } from './botEngine';
 import { hashPassword, verifyPassword, isValidEmail, verifyBrokerUid } from './authRules';
+import { formatTimeInTimezone, getUtcOffsetLabel, isValidTimeZone } from './timezone';
 
 test('password hashing uses salted scrypt and validates accurately', () => {
   const hash = hashPassword('vipPass99');
@@ -95,13 +96,23 @@ test('signal generator and analytics produce consistent results', () => {
   const sig1 = generateTradingSignal({
     pair: otcPairs[0],
     broker: 'pocket_option',
-    timeframe: otcTimeframes[2],
+    timeframe: otcTimeframes[2], // 15 sec -> immediate entry
     seed: 0.72,
-    now: new Date('2026-12-03T12:00:00.000Z'),
+    now: new Date('2026-12-03T12:00:18.000Z'),
   });
   assert.equal(sig1.direction, 'CALL');
   assert.equal(sig1.strategies.length, 5);
   assert.ok(sig1.strength >= 78 && sig1.strength <= 96);
+  assert.equal(Date.parse(sig1.entryTime), Date.parse(sig1.createdAt));
+
+  const sig1m = generateTradingSignal({
+    pair: otcPairs[0],
+    broker: 'pocket_option',
+    timeframe: { label: '1 min', seconds: 60, markets: ['otc', 'live'] },
+    seed: 0.72,
+    now: new Date(2026, 11, 3, 20, 31, 42),
+  });
+  assert.equal(formatClock24h(new Date(sig1m.entryTime)), '20:32:00');
 
   const settled = [
     { ...sig1, outcome: 'WIN' as const, pnlDelta: 8.5, stepMultiplier: 1 },
@@ -173,16 +184,55 @@ test('formatClock24h returns padded 24-hour HH:MM:SS timestamps', () => {
   assert.equal(formatClock24h(new Date(2026, 11, 3, 0, 5, 9)), '00:05:09');
   assert.equal(formatClock24h(new Date(2026, 11, 3, 13, 42, 7)), '13:42:07');
   assert.equal(formatClock24h(new Date(2026, 11, 3, 23, 59, 59)), '23:59:59');
+
+  const utcSample = new Date('2026-12-03T12:00:00.000Z');
+  assert.equal(formatClock24h(utcSample, 'Asia/Riyadh'), '15:00:00');
+  assert.equal(formatClock24h(utcSample, 'Asia/Kolkata'), '17:30:00');
+  assert.equal(formatClock24h(utcSample, 'Europe/Istanbul'), '15:00:00');
+  assert.equal(formatClock24h(utcSample, 'Europe/Moscow'), '15:00:00');
+  assert.equal(formatClock24h(utcSample, 'Europe/London'), '12:00:00');
+  assert.equal(formatClock24h(utcSample, 'Europe/Rome'), '13:00:00');
+  assert.equal(formatClock24h(utcSample, 'America/New_York'), '07:00:00');
+  assert.equal(formatTimeInTimezone(utcSample, 'UTC+05:00'), '17:00:00');
+  assert.equal(getUtcOffsetLabel('Asia/Riyadh', utcSample), 'UTC+03:00');
+  assert.equal(getUtcOffsetLabel('Asia/Kolkata', utcSample), 'UTC+05:30');
+  assert.equal(isValidTimeZone('Asia/Riyadh'), true);
 });
 
-test('broker pair catalogs match active Quotex & Pocket Option FX pairs without crypto coins', () => {
+test('Pocket Option (172) and Quotex (68) catalogs match exact OTC/LIVE assets and payouts', () => {
   const qx = getPairsForBroker('quotex');
   const po = getPairsForBroker('pocket_option');
-  assert.equal(qx.length, 20);
-  assert.equal(qx[0].symbol, 'USD/MXN');
-  assert.equal(qx[qx.length - 1].symbol, 'NZD/CHF');
-  assert.equal(qx.some((p) => p.symbol.includes('BTC')), false);
-  assert.equal(po.some((p) => p.symbol.includes('BTC')), false);
+
+  assert.equal(po.length, 172);
+  assert.equal(po.filter((p) => p.category === 'Currencies').length, 75);
+  assert.equal(po.filter((p) => p.category === 'Cryptocurrency').length, 23);
+  assert.equal(po.filter((p) => p.category === 'Commodities').length, 10);
+  assert.equal(po.filter((p) => p.category === 'Stocks').length, 40);
+  assert.equal(po.filter((p) => p.category === 'Indices').length, 24);
+
+  assert.equal(qx.length, 68);
+  assert.equal(qx.filter((p) => p.category === 'Currencies').length, 40);
+  assert.equal(qx.filter((p) => p.category === 'Cryptocurrency').length, 16);
+  assert.equal(qx.filter((p) => p.category === 'Commodities').length, 4);
+  assert.equal(qx.filter((p) => p.category === 'Stocks').length, 8);
+
+  const qxUsdArsOtc = qx.find((p) => p.symbol === 'USD/ARS' && p.market === 'otc');
+  assert.ok(qxUsdArsOtc);
+  assert.ok(qxUsdArsOtc.payout >= 80 && qxUsdArsOtc.payout <= 95);
+
+  const qxEurUsdLive = qx.find((p) => p.symbol === 'EUR/USD' && p.market === 'live');
+  assert.ok(qxEurUsdLive);
+  assert.ok(qxEurUsdLive.payout >= 80 && qxEurUsdLive.payout <= 95);
+
+  const qxGoldOtc = qx.find((p) => p.symbol === 'Gold' && p.market === 'otc');
+  assert.ok(qxGoldOtc);
+
+  const qxNikkeiLive = qx.find((p) => p.symbol === 'Nikkei 225' && p.market === 'live');
+  assert.ok(qxNikkeiLive);
+
+  // Confirm all IDs across both catalogs are unique
+  assert.equal(new Set(po.map((p) => p.id)).size, po.length);
+  assert.equal(new Set(qx.map((p) => p.id)).size, qx.length);
 });
 
 test('verified UID locks broker selection and filters visible signals strictly to that broker', () => {

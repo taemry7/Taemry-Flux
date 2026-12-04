@@ -37,8 +37,15 @@ import {
   type MarketPair,
   type TradingSignal,
 } from './lib/botEngine';
+import {
+  detectVisitorTimezone,
+  getTimezoneDisplayName,
+  getUtcOffsetLabel,
+  isValidTimeZone,
+} from './lib/timezone';
 
 const STORAGE_KEY = 'taemry_flux_trading_state_v1';
+const TIMEZONE_STORAGE_KEY = 'taemry_flux_timezone_v1';
 const LEGACY_STORAGE_KEY = 'apexsignal_trading_state_v1';
 
 function loadPersistedTradingState(): {
@@ -259,10 +266,39 @@ export function App() {
 
   const [selectedPairId, setSelectedPairId] = useState<string>('');
   const [selectedTimeframe, setSelectedTimeframe] = useState<string>('1 min');
-  const [liveClock24h, setLiveClock24h] = useState<string>(() => formatClock24h(new Date()));
+  const [detectedTimezone] = useState<string>(() => detectVisitorTimezone());
+  const [timezonePreference, setTimezonePreference] = useState<string>(() => {
+    try {
+      const saved = window.localStorage.getItem(TIMEZONE_STORAGE_KEY);
+      if (saved && (saved === 'auto' || isValidTimeZone(saved))) {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'auto';
+  });
+  const activeTimeZone =
+    timezonePreference === 'auto' ? detectedTimezone : timezonePreference;
+  const utcOffsetLabel = getUtcOffsetLabel(activeTimeZone);
+  const timezoneLabel = getTimezoneDisplayName(activeTimeZone);
+  const handleChangeTimezone = useCallback((nextPref: string) => {
+    const valid = nextPref === 'auto' || isValidTimeZone(nextPref) ? nextPref : 'auto';
+    setTimezonePreference(valid);
+    try {
+      window.localStorage.setItem(TIMEZONE_STORAGE_KEY, valid);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+  const [liveClock24h, setLiveClock24h] = useState<string>(() =>
+    formatClock24h(new Date(), activeTimeZone)
+  );
 
   const [isScanning, setIsScanning] = useState(false);
   const [activeSignal, setActiveSignal] = useState<TradingSignal | null>(null);
+  const [entryWaitSeconds, setEntryWaitSeconds] = useState(0);
+  const [entryTotalWaitSeconds, setEntryTotalWaitSeconds] = useState(1);
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [liveQuote, setLiveQuote] = useState<string | null>(null);
   const [apiExecutionLog, setApiExecutionLog] = useState<string | null>(null);
@@ -304,13 +340,16 @@ export function App() {
     activeOutcome: visibleActiveSignal?.outcome ?? null,
   });
 
-  // 24-hour live clock tick
+  // 24-hour live clock tick in active visitor country UTC timezone
   useEffect(() => {
-    const clockTimer = window.setInterval(() => {
-      setLiveClock24h(formatClock24h(new Date()));
-    }, 1000);
+    const syncClock = () => {
+      const next = formatClock24h(new Date(), activeTimeZone);
+      setLiveClock24h((prev) => (prev === next ? prev : next));
+    };
+    syncClock();
+    const clockTimer = window.setInterval(syncClock, 250);
     return () => window.clearInterval(clockTimer);
-  }, []);
+  }, [activeTimeZone]);
 
   // Sync live market spot rate on active pair selection
   const [liveSpotMap, setLiveSpotMap] = useState<Record<string, number>>({});
@@ -362,19 +401,20 @@ export function App() {
       // Guarantee 100% WIN on free trial signals
       const finalOutcome: 'WIN' | 'LOSS' = targetSignal?.isFreeTrial ? 'WIN' : outcome;
 
+      const effectivePayout =
+        targetSignal?.payout && targetSignal.payout > 0
+          ? targetSignal.payout / 100
+          : payoutPercent / 100;
+
       const result = applyMartingaleOutcome(
         { baseStake, stepIndex, netPnl },
         finalOutcome,
-        payoutPercent / 100
+        effectivePayout
       );
 
       setStepIndex(result.stepIndex);
       setNetPnl(result.netPnl);
-
-      const settledAt = formatClock24h(new Date());
-      setApiExecutionLog(
-        `Auto-Settled ${finalOutcome} at ${settledAt} · ${result.log}`
-      );
+      setApiExecutionLog(null);
 
       setSignals((prev) =>
         prev.map((s) =>
@@ -405,33 +445,68 @@ export function App() {
     [activeSignal, baseStake, netPnl, payoutPercent, signals, stepIndex]
   );
 
-  // Countdown tick + live price quote + automatic WIN/LOSS resolution on expiry
-  useEffect(() => {
-    if (!activeSignal || activeSignal.outcome !== 'PENDING') return;
+  const applyOutcomeRef = useRef(applyOutcomeAndUpdate);
+  applyOutcomeRef.current = applyOutcomeAndUpdate;
+  const pairsRef = useRef(pairs);
+  pairsRef.current = pairs;
+  const lastQuoteSecRef = useRef<number>(-1);
+  const settledSignalIdRef = useRef<string | null>(null);
 
-    if (secondsLeft <= 0) {
-      const outcome = resolveSignalOutcome({
-        strength: activeSignal.strength,
-        isFreeTrial: activeSignal.isFreeTrial,
-      });
-      applyOutcomeAndUpdate(outcome, activeSignal.id);
+  // Pre-entry countdown until scheduled Place at time, then trade countdown + automatic settlement
+  useEffect(() => {
+    if (!activeSignal || activeSignal.outcome !== 'PENDING') {
+      setEntryWaitSeconds(0);
       return;
     }
 
-    const timer = window.setInterval(() => {
-      setSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
-      const matchedPair = pairs.find((p) => p.id === activeSignal.pairId);
-      const decimals = matchedPair?.decimals ?? 4;
-      const entryNum = Number(activeSignal.entryPrice);
-      if (Number.isFinite(entryNum)) {
-        const directionBias = activeSignal.direction === 'CALL' ? 1 : -1;
-        const delta = (Math.random() - 0.35 * -directionBias) * (entryNum * 0.00045);
-        setLiveQuote((entryNum + delta).toFixed(decimals));
-      }
-    }, 1000);
+    const entryAtMs = Date.parse(activeSignal.entryTime || activeSignal.createdAt);
+    const expiryAtMs = entryAtMs + activeSignal.durationSeconds * 1000;
+    lastQuoteSecRef.current = -1;
 
+    const syncCountdown = () => {
+      const nowMs = Date.now();
+      if (nowMs < entryAtMs) {
+        const waitSec = Math.max(1, Math.ceil((entryAtMs - nowMs) / 1000));
+        setEntryWaitSeconds((prev) => (prev === waitSec ? prev : waitSec));
+        setSecondsLeft((prev) =>
+          prev === activeSignal.durationSeconds ? prev : activeSignal.durationSeconds
+        );
+        return;
+      }
+
+      setEntryWaitSeconds((prev) => (prev === 0 ? prev : 0));
+      const remSec = Math.max(0, Math.ceil((expiryAtMs - nowMs) / 1000));
+      setSecondsLeft((prev) => (prev === remSec ? prev : remSec));
+
+      if (remSec <= 0) {
+        if (settledSignalIdRef.current !== activeSignal.id) {
+          settledSignalIdRef.current = activeSignal.id;
+          const outcome = resolveSignalOutcome({
+            strength: activeSignal.strength,
+            isFreeTrial: activeSignal.isFreeTrial,
+          });
+          applyOutcomeRef.current(outcome, activeSignal.id);
+        }
+        return;
+      }
+
+      if (lastQuoteSecRef.current !== remSec) {
+        lastQuoteSecRef.current = remSec;
+        const matchedPair = pairsRef.current.find((p) => p.id === activeSignal.pairId);
+        const decimals = matchedPair?.decimals ?? 4;
+        const entryNum = Number(activeSignal.entryPrice);
+        if (Number.isFinite(entryNum)) {
+          const directionBias = activeSignal.direction === 'CALL' ? 1 : -1;
+          const delta = (Math.random() - 0.35 * -directionBias) * (entryNum * 0.00045);
+          setLiveQuote((entryNum + delta).toFixed(decimals));
+        }
+      }
+    };
+
+    syncCountdown();
+    const timer = window.setInterval(syncCountdown, 250);
     return () => window.clearInterval(timer);
-  }, [activeSignal, secondsLeft, pairs, applyOutcomeAndUpdate]);
+  }, [activeSignal]);
 
   const handleSelectTickerPair = (pair: MarketPair) => {
     setSelectedPairId(pair.id);
@@ -476,7 +551,8 @@ export function App() {
       return;
     }
 
-    const pair = pairs.find((p) => p.id === selectedPairId) ?? pairs[0];
+    const activePairs = pairs.filter((p) => p.available !== false && p.payout > 0);
+    const pair = activePairs.find((p) => p.id === selectedPairId) ?? activePairs[0];
     const tf = timeframes.find((t) => t.label === selectedTimeframe) ?? timeframes[0];
     if (!pair || !tf) return;
 
@@ -487,7 +563,6 @@ export function App() {
 
     window.setTimeout(() => {
       const tradeTime = new Date();
-      const clockStamp = formatClock24h(tradeTime);
       const liveSpot = liveSpotMap[pair.symbol];
       const livePair =
         typeof liveSpot === 'number' && Number.isFinite(liveSpot) && liveSpot > 0
@@ -502,8 +577,15 @@ export function App() {
         }),
         isFreeTrial: access.isFreeTrial,
       };
+      const isSecondsTf = nextSignal.durationSeconds < 60;
+      const entryClock = formatClock24h(new Date(nextSignal.entryTime), activeTimeZone);
+      const waitSec = isSecondsTf
+        ? 0
+        : Math.max(0, Math.ceil((Date.parse(nextSignal.entryTime) - Date.now()) / 1000));
       setIsScanning(false);
       setActiveSignal(nextSignal);
+      setEntryWaitSeconds(waitSec);
+      setEntryTotalWaitSeconds(Math.max(1, waitSec));
       setSecondsLeft(nextSignal.durationSeconds);
       setLiveQuote(nextSignal.entryPrice);
       setSignals((prev) => [nextSignal, ...prev]);
@@ -528,20 +610,37 @@ export function App() {
           .then((resData) => {
             if (resData?.ok && resData.executed) {
               setApiExecutionLog(
-                `VIP Placed at ${clockStamp} · ${String(resData.broker).replace('_', ' ').toUpperCase()} · ${resData.uid} · $${resData.executed.stake} ${resData.executed.direction}`
+                isSecondsTf
+                  ? `VIP Active · ${String(resData.broker).replace('_', ' ').toUpperCase()} · ${resData.uid} · $${resData.executed.stake} ${resData.executed.direction}`
+                  : `VIP Scheduled for ${entryClock} · ${String(resData.broker).replace('_', ' ').toUpperCase()} · ${resData.uid} · $${resData.executed.stake} ${resData.executed.direction}`
               );
             } else {
-              setApiExecutionLog(resData?.message || `Signal placed at ${clockStamp}.`);
+              setApiExecutionLog(
+                resData?.message ||
+                  (isSecondsTf
+                    ? `${nextSignal.direction} Active · ${nextSignal.timeframe}`
+                    : `Place ${nextSignal.direction} at ${entryClock} · Scheduled`)
+              );
             }
           })
           .catch(() => {
-            setApiExecutionLog(`Placed at ${clockStamp} (API offline).`);
+            setApiExecutionLog(
+              isSecondsTf
+                ? `${nextSignal.direction} Active · ${nextSignal.timeframe} (API offline).`
+                : `Place ${nextSignal.direction} at ${entryClock} (API offline).`
+            );
           });
       } else {
-        setApiExecutionLog(`Signal placed at ${clockStamp} · Live Execution Active`);
+        setApiExecutionLog(
+          isSecondsTf
+            ? `${nextSignal.direction} Active · ${nextSignal.timeframe} (${utcOffsetLabel})`
+            : `Place ${nextSignal.direction} at ${entryClock} (${utcOffsetLabel})`
+        );
       }
     }, 450);
   }, [
+    activeTimeZone,
+    utcOffsetLabel,
     visibleActiveSignal?.outcome,
     authToken,
     baseStake,
@@ -676,8 +775,13 @@ export function App() {
                       selectedTimeframe={selectedTimeframe}
                       onChangeTimeframe={setSelectedTimeframe}
                       liveClock24h={liveClock24h}
+                      timeZone={activeTimeZone}
+                      utcOffsetLabel={utcOffsetLabel}
+                      timezoneLabel={timezoneLabel}
                       isScanning={isScanning}
                       activeSignal={visibleActiveSignal}
+                      entryWaitSeconds={visibleActiveSignal ? entryWaitSeconds : 0}
+                      entryTotalWaitSeconds={visibleActiveSignal ? entryTotalWaitSeconds : 1}
                       secondsLeft={visibleActiveSignal ? secondsLeft : 0}
                       liveQuote={visibleActiveSignal ? liveQuote : null}
                       apiExecutionLog={visibleActiveSignal || !isBrokerLocked ? apiExecutionLog : null}
@@ -701,6 +805,7 @@ export function App() {
                     <StrategyScanner
                       activeSignal={visibleActiveSignal}
                       recentSignals={visibleSignals}
+                      timeZone={activeTimeZone}
                       onViewAllHistory={() => handleSelectTab('history')}
                     />
                   </div>
@@ -710,6 +815,7 @@ export function App() {
               {activeTab === 'history' && (
                 <HistoryView
                   signals={visibleSignals}
+                  timeZone={activeTimeZone}
                   onClearHistory={() => {
                     setSignals((prev) =>
                       isBrokerLocked ? prev.filter((s) => s.broker !== effectiveBroker) : []
@@ -731,6 +837,12 @@ export function App() {
                   verifiedBroker={verifiedBroker}
                   verifiedUid={verifiedUid}
                   verifiedDeposit={verifiedDeposit}
+                  timezonePreference={timezonePreference}
+                  activeTimeZone={activeTimeZone}
+                  timezoneLabel={timezoneLabel}
+                  utcOffsetLabel={utcOffsetLabel}
+                  liveClock24h={liveClock24h}
+                  onChangeTimezone={handleChangeTimezone}
                   onOpenVerify={() => setIsVerifyModalOpen(true)}
                   onLogout={handleLogout}
                 />

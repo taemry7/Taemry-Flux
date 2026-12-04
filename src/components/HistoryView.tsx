@@ -4,12 +4,14 @@ import { formatClock24h, type SignalOutcome, type TradingSignal } from '../lib/b
 
 interface HistoryViewProps {
   signals: TradingSignal[];
+  timeZone?: string;
   onClearHistory: () => void;
   onGoToDashboard: () => void;
 }
 
 export const HistoryView: React.FC<HistoryViewProps> = ({
   signals,
+  timeZone,
   onClearHistory,
   onGoToDashboard,
 }) => {
@@ -122,7 +124,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   <td className="py-3 pr-4">
                     <div className="font-mono font-semibold text-white">{sig.symbol}</div>
                     <div className="text-slate-400 tabular-nums">
-                      {sig.market.toUpperCase()} · {formatClock24h(new Date(sig.createdAt))}
+                      {sig.market.toUpperCase()} · {formatClock24h(new Date(sig.entryTime || sig.createdAt), timeZone)}
                     </div>
                   </td>
                   <td className="py-3 px-3">
