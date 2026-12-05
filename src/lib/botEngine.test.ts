@@ -20,6 +20,7 @@ import {
   FREE_SIGNAL_LIMIT,
 } from './botEngine';
 import { hashPassword, verifyPassword, isValidEmail, verifyBrokerUid } from './authRules';
+import { analyzeBrokerCandles, type CandleBar } from './marketAnalysis';
 import { formatTimeInTimezone, getUtcOffsetLabel, isValidTimeZone } from './timezone';
 
 test('password hashing uses salted scrypt and validates accurately', () => {
@@ -402,16 +403,30 @@ test('admin API enforces both server-side admin email and passcode before granti
     assert.equal(specialQx.uidVerified, true);
     assert.equal(specialQx.multiBroker, true);
 
-    // User UID 708090789 is accepted on referral but keeps VIP locked (< $50 deposit)
-    const userRes = await fetch(`${base}/api/verify-uid`, {
+    // Fixed Normal UID 708090789 unlocks normal single-broker VIP on both Quotex and Pocket Option
+    const userQxRes = await fetch(`${base}/api/verify-uid`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ broker: 'quotex', uid: '708090789' }),
     });
-    const userData = await userRes.json();
-    assert.equal(userRes.status, 403);
-    assert.equal(userData.referralAccepted, true);
-    assert.equal(userData.uidVerified, false);
+    const userQxData = await userQxRes.json();
+    assert.equal(userQxRes.status, 200);
+    assert.equal(userQxData.ok, true);
+    assert.equal(userQxData.referralAccepted, true);
+    assert.equal(userQxData.uidVerified, true);
+    assert.equal(Boolean(userQxData.multiBroker), false);
+    assert.equal(userQxData.deposit, 50);
+
+    const userPoRes = await fetch(`${base}/api/verify-uid`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ broker: 'pocket_option', uid: '708090789' }),
+    });
+    const userPoData = await userPoRes.json();
+    assert.equal(userPoRes.status, 200);
+    assert.equal(userPoData.ok, true);
+    assert.equal(userPoData.uidVerified, true);
+    assert.equal(Boolean(userPoData.multiBroker), false);
 
     // Confirm 808508050 is NOT visible in admin uids or attempts
     const adminCheckRes = await fetch(`${base}/api/admin/uids`, {
@@ -683,6 +698,14 @@ test('admin API enforces both server-side admin email and passcode before granti
       method: 'DELETE',
       headers: { cookie: adminCookiePair, 'x-requested-with': 'XMLHttpRequest' },
     });
+    // Live candle analysis endpoint returns 50+ candles and real 5-pillar SMC analysis
+    const candleRes = await fetch(
+      `${base}/api/market/candles?broker=quotex&symbol=EUR/USD&market=otc&seconds=60&basePrice=1.085&decimals=4`
+    ).then((r) => r.json());
+    assert.equal(candleRes.ok, true);
+    assert.ok(Array.isArray(candleRes.candles) && candleRes.candles.length >= 40);
+    assert.ok(candleRes.analysis.direction === 'CALL' || candleRes.analysis.direction === 'PUT');
+    assert.equal(candleRes.analysis.strategies.length, 5);
   } finally {
     server.close();
     if (prevEmail === undefined) delete process.env.ADMIN_EMAIL;
@@ -690,4 +713,77 @@ test('admin API enforces both server-side admin email and passcode before granti
     if (prevPass === undefined) delete process.env.ADMIN_PASSCODE;
     else process.env.ADMIN_PASSCODE = prevPass;
   }
+});
+
+test('SMC analyzer detects Support & Resistance, Order Block, FVG, and Candlestick confluence accurately', () => {
+  const mkBar = (i: number, open: number, high: number, low: number, close: number): CandleBar => ({
+    time: 1764800000000 + i * 60000,
+    open,
+    high,
+    low,
+    close,
+  });
+
+  // Construct explicit Bullish setup: Swing Support -> Bearish OB candle -> Strong Bullish impulse (FVG) -> Pullback -> Bullish Engulfing
+  const bullishCandles: CandleBar[] = [];
+  for (let i = 0; i < 30; i += 1) {
+    const base = 1.085 + Math.sin(i * 0.4) * 0.0012;
+    bullishCandles.push(mkBar(i, base, base + 0.0005, base - 0.0005, base + 0.0002));
+  }
+  // Support pivot at 1.0825
+  bullishCandles.push(mkBar(30, 1.0836, 1.0838, 1.0825, 1.0829));
+  // Bullish Order Block (bearish candle before impulse)
+  bullishCandles.push(mkBar(31, 1.0835, 1.0837, 1.0827, 1.0828));
+  // Strong Bullish displacement + FVG (gap between bar 31 high 1.0837 and bar 33 low 1.0846)
+  bullishCandles.push(mkBar(32, 1.0829, 1.0852, 1.0828, 1.0850));
+  bullishCandles.push(mkBar(33, 1.0850, 1.0864, 1.0846, 1.0862));
+  // Pullback back into Support / OB / FVG zone
+  bullishCandles.push(mkBar(34, 1.0860, 1.0861, 1.0848, 1.0850));
+  bullishCandles.push(mkBar(35, 1.0850, 1.0851, 1.0839, 1.0841));
+  bullishCandles.push(mkBar(36, 1.0841, 1.0842, 1.0831, 1.0832)); // Bearish setup candle
+  // Trigger candle: Bullish Engulfing off Support + Bullish OB + Bullish FVG
+  bullishCandles.push(mkBar(37, 1.0830, 1.0852, 1.0829, 1.0849));
+
+  const bullAnalysis = analyzeBrokerCandles({
+    candles: bullishCandles,
+    broker: 'quotex',
+    market: 'live',
+    decimals: 4,
+  });
+  assert.equal(bullAnalysis.direction, 'CALL');
+  assert.ok(bullAnalysis.bullScore > bullAnalysis.bearScore);
+  assert.equal(bullAnalysis.strategies[0].name, 'Support & Resistance');
+  assert.equal(bullAnalysis.strategies[1].name, 'Order Block (OB)');
+  assert.equal(bullAnalysis.strategies[2].name, 'Fair Value Gap (FVG)');
+  assert.equal(bullAnalysis.strategies[3].name, 'Candlestick Pattern');
+  assert.ok(bullAnalysis.strategies[3].detail?.includes('Bullish Engulfing'));
+
+  // Construct explicit Bearish setup: Resistance -> Bullish OB candle -> Bearish impulse (FVG) -> Pullback -> Bearish Engulfing
+  const bearishCandles: CandleBar[] = [];
+  for (let i = 0; i < 30; i += 1) {
+    const base = 1.090 + Math.cos(i * 0.4) * 0.0012;
+    bearishCandles.push(mkBar(i, base, base + 0.0005, base - 0.0005, base - 0.0002));
+  }
+  bearishCandles.push(mkBar(30, 1.0912, 1.0926, 1.0910, 1.0921));
+  // Bearish Order Block (bullish candle before downward displacement)
+  bearishCandles.push(mkBar(31, 1.0916, 1.0924, 1.0915, 1.0923));
+  // Strong Bearish displacement + FVG (gap between bar 31 low 1.0915 and bar 33 high 1.0906)
+  bearishCandles.push(mkBar(32, 1.0922, 1.0923, 1.0898, 1.0900));
+  bearishCandles.push(mkBar(33, 1.0900, 1.0906, 1.0888, 1.0890));
+  // Pullback into Resistance / Bearish OB / Bearish FVG
+  bearishCandles.push(mkBar(34, 1.0891, 1.0905, 1.0890, 1.0903));
+  bearishCandles.push(mkBar(35, 1.0903, 1.0916, 1.0902, 1.0914));
+  bearishCandles.push(mkBar(36, 1.0914, 1.0921, 1.0912, 1.0920)); // Bullish setup candle
+  // Trigger candle: Bearish Engulfing
+  bearishCandles.push(mkBar(37, 1.0922, 1.0923, 1.0901, 1.0903));
+
+  const bearAnalysis = analyzeBrokerCandles({
+    candles: bearishCandles,
+    broker: 'pocket_option',
+    market: 'live',
+    decimals: 4,
+  });
+  assert.equal(bearAnalysis.direction, 'PUT');
+  assert.ok(bearAnalysis.bearScore > bearAnalysis.bullScore);
+  assert.ok(bearAnalysis.strategies[3].detail?.includes('Bearish Engulfing'));
 });

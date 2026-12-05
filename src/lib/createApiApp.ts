@@ -11,6 +11,10 @@ import {
   verifyBrokerUid,
   type UidRegistryMap,
 } from './authRules.ts';
+import {
+  analyzeLiveBrokerMarket,
+  getCachedSpotQuotes,
+} from './liveMarketFeed.ts';
 
 const IS_TEST_ENV =
   process.env.NODE_ENV === 'test' ||
@@ -793,52 +797,48 @@ export function createApiApp(): express.Express {
   });
 
   app.get('/api/market/quotes', async (_req, res) => {
-    const quotes: Record<string, number> = {};
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 3000);
-      const fxRes = await fetch('https://open.er-api.com/v6/latest/USD', {
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-
-      if (fxRes.ok) {
-        const fxJson = (await fxRes.json()) as { rates?: Record<string, number> };
-        const r = fxJson.rates || {};
-        if (r.EUR) quotes['EUR/USD'] = +(1 / r.EUR).toFixed(4);
-        if (r.GBP) quotes['GBP/USD'] = +(1 / r.GBP).toFixed(4);
-        if (r.AUD) quotes['AUD/USD'] = +(1 / r.AUD).toFixed(4);
-        if (r.NZD) quotes['NZD/USD'] = +(1 / r.NZD).toFixed(4);
-        if (r.JPY) quotes['USD/JPY'] = +r.JPY.toFixed(2);
-        if (r.CHF) quotes['USD/CHF'] = +r.CHF.toFixed(4);
-        if (r.CAD) quotes['USD/CAD'] = +r.CAD.toFixed(4);
-        if (r.MXN) quotes['USD/MXN'] = +r.MXN.toFixed(4);
-        if (r.PKR) quotes['USD/PKR'] = +r.PKR.toFixed(2);
-        if (r.BDT) quotes['USD/BDT'] = +r.BDT.toFixed(2);
-        if (r.BRL) quotes['USD/BRL'] = +r.BRL.toFixed(4);
-        if (r.ARS) quotes['USD/ARS'] = +r.ARS.toFixed(2);
-        if (r.EGP) quotes['USD/EGP'] = +r.EGP.toFixed(2);
-        if (r.ZAR) quotes['USD/ZAR'] = +r.ZAR.toFixed(4);
-        if (r.NGN) quotes['USD/NGN'] = +r.NGN.toFixed(2);
-        if (r.IDR) quotes['USD/IDR'] = +r.IDR.toFixed(1);
-        if (r.PHP) quotes['USD/PHP'] = +r.PHP.toFixed(2);
-
-        if (r.CAD && r.CHF) quotes['CAD/CHF'] = +(r.CHF / r.CAD).toFixed(4);
-        if (r.NZD && r.JPY) quotes['NZD/JPY'] = +(r.JPY / r.NZD).toFixed(2);
-        if (r.EUR && r.GBP) quotes['EUR/GBP'] = +(r.GBP / r.EUR).toFixed(4);
-        if (r.EUR && r.JPY) quotes['EUR/JPY'] = +(r.JPY / r.EUR).toFixed(2);
-        if (r.GBP && r.JPY) quotes['GBP/JPY'] = +(r.JPY / r.GBP).toFixed(2);
-        if (r.NZD && r.CAD) quotes['NZD/CAD'] = +(r.CAD / r.NZD).toFixed(4);
-        if (r.AUD && r.NZD) quotes['AUD/NZD'] = +(r.NZD / r.AUD).toFixed(4);
-        if (r.NZD && r.CHF) quotes['NZD/CHF'] = +(r.CHF / r.NZD).toFixed(4);
-        if (r.AUD && r.CAD) quotes['AUD/CAD'] = +(r.CAD / r.AUD).toFixed(4);
-        if (r.CAD && r.JPY) quotes['CAD/JPY'] = +(r.JPY / r.CAD).toFixed(2);
-      }
-    } catch {
-      // Fallback safely to baseline rates when offline
-    }
-
+    const quotes = await getCachedSpotQuotes();
     res.json({ ok: true, mode: 'live', quotes, timestamp: new Date().toISOString() });
+  });
+
+  app.get('/api/market/candles', async (req, res) => {
+    const rawBroker = typeof req.query.broker === 'string' ? req.query.broker.trim().toLowerCase() : 'quotex';
+    const broker = rawBroker === 'pocket_option' ? 'pocket_option' : 'quotex';
+    const symbol = typeof req.query.symbol === 'string' && req.query.symbol.trim()
+      ? req.query.symbol.trim()
+      : 'EUR/USD';
+    const rawMarket = typeof req.query.market === 'string' ? req.query.market.trim().toLowerCase() : 'live';
+    const market = rawMarket === 'otc' ? 'otc' : 'live';
+    const secondsRaw = Number(req.query.seconds);
+    const timeframeSeconds =
+      Number.isFinite(secondsRaw) && secondsRaw >= 3 && secondsRaw <= 3600 ? Math.round(secondsRaw) : 60;
+    const basePriceRaw = Number(req.query.basePrice);
+    const basePrice = Number.isFinite(basePriceRaw) && basePriceRaw > 0 ? basePriceRaw : 1.085;
+    const decimalsRaw = Number(req.query.decimals);
+    const decimals =
+      Number.isInteger(decimalsRaw) && decimalsRaw >= 0 && decimalsRaw <= 6 ? decimalsRaw : 4;
+
+    const result = await analyzeLiveBrokerMarket({
+      broker,
+      symbol,
+      market,
+      timeframeSeconds,
+      basePrice,
+      decimals,
+    });
+
+    res.json({
+      ok: true,
+      broker,
+      symbol,
+      market,
+      timeframeSeconds,
+      source: result.source,
+      spotPrice: result.spotPrice,
+      candles: result.candles,
+      analysis: result.analysis,
+      timestamp: new Date().toISOString(),
+    });
   });
 
   app.post('/api/register', (req, res) => {

@@ -1,4 +1,9 @@
 import { formatTimeInTimezone } from './timezone';
+import {
+  analyzeBrokerCandles,
+  buildDeterministicCandles,
+  type CandleBar,
+} from './marketAnalysis';
 
 export type MarketMode = 'otc' | 'live';
 export type BrokerId = 'pocket_option' | 'quotex';
@@ -33,6 +38,7 @@ export interface TimeframeOption {
 export interface StrategyCheck {
   name: string;
   status: 'Strong Match' | 'Confirmed' | 'Aligned';
+  detail?: string;
 }
 
 export interface TradingSignal {
@@ -54,6 +60,8 @@ export interface TradingSignal {
   stepMultiplier?: number;
   pnlDelta?: number;
   isFreeTrial?: boolean;
+  dataSource?: string;
+  patternSummary?: string;
   strategies: StrategyCheck[];
 }
 
@@ -412,11 +420,11 @@ export const QUOTEX_TIMEFRAMES: TimeframeOption[] = [
 export const TIMEFRAMES: TimeframeOption[] = QUOTEX_TIMEFRAMES;
 
 export const STRATEGY_NAMES = [
-  'RSI Divergence',
-  'EMA Crossover',
   'Support & Resistance',
-  'Trend Breakout',
-  'Volume Analysis',
+  'Order Block (OB)',
+  'Fair Value Gap (FVG)',
+  'Candlestick Pattern',
+  'Market Structure',
 ] as const;
 
 export function getPairsForBroker(broker: BrokerId): MarketPair[] {
@@ -606,40 +614,65 @@ export function generateTradingSignal(params: {
   pair: MarketPair;
   broker: BrokerId;
   timeframe: TimeframeOption;
+  candles?: CandleBar[];
+  dataSource?: string;
   seed?: number;
   now?: Date;
 }): TradingSignal {
-  const { pair, broker, timeframe, seed = Math.random(), now = new Date() } = params;
-  const normalizedSeed = Math.abs(seed % 1);
-  const direction: SignalDirection = normalizedSeed >= 0.45 ? 'CALL' : 'PUT';
-  const strength = Math.round(78 + normalizedSeed * 18); // 78% - 96%
-  const priceOffset = (normalizedSeed - 0.5) * (pair.basePrice * 0.0025);
-  const entryPrice = (pair.basePrice + priceOffset).toFixed(pair.decimals);
-  const scheduledEntry = computeScheduledEntryTime(now, timeframe.seconds);
+  const {
+    pair,
+    broker,
+    timeframe,
+    candles,
+    dataSource,
+    seed,
+    now = new Date(),
+  } = params;
 
-  const strategies: StrategyCheck[] = STRATEGY_NAMES.map((name, idx) => {
-    const score = (normalizedSeed * 10 + idx * 1.7) % 3;
-    const status: StrategyCheck['status'] =
-      score > 1.8 ? 'Strong Match' : score > 0.8 ? 'Confirmed' : 'Aligned';
-    return { name, status };
+  const effectiveCandles =
+    Array.isArray(candles) && candles.length >= 10
+      ? candles
+      : buildDeterministicCandles({
+          basePrice: pair.basePrice,
+          decimals: pair.decimals,
+          timeframeSeconds: timeframe.seconds,
+          broker,
+          market: pair.market,
+          symbol: pair.symbol,
+          nowMs: now.getTime(),
+          seed,
+        });
+
+  const analysis = analyzeBrokerCandles({
+    candles: effectiveCandles,
+    broker,
+    market: pair.market,
+    decimals: pair.decimals,
   });
 
+  const scheduledEntry = computeScheduledEntryTime(now, timeframe.seconds);
+  const idSuffix = Math.floor(
+    Math.abs((typeof seed === 'number' ? seed : analysis.bullScore * 97 + analysis.bearScore * 31) % 1) * 10000
+  );
+
   return {
-    id: `sig_${now.getTime()}_${Math.floor(normalizedSeed * 10000)}`,
+    id: `sig_${now.getTime()}_${idSuffix}`,
     pairId: pair.id,
     symbol: pair.symbol,
     market: pair.market,
     broker,
     timeframe: timeframe.label,
     durationSeconds: timeframe.seconds,
-    direction,
-    strength,
+    direction: analysis.direction,
+    strength: analysis.strength,
     payout: pair.payout,
-    entryPrice,
+    entryPrice: analysis.entryPrice,
     createdAt: now.toISOString(),
     entryTime: scheduledEntry.toISOString(),
     outcome: 'PENDING',
-    strategies,
+    dataSource: dataSource || (pair.market === 'otc' ? 'broker-otc-smc' : 'live-smc'),
+    patternSummary: analysis.patternSummary,
+    strategies: analysis.strategies,
   };
 }
 

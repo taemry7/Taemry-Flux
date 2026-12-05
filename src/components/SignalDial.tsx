@@ -499,7 +499,30 @@ export const SignalDial: React.FC<SignalDialProps> = ({
             </button>
           )}
 
-          {apiExecutionLog && !requiresVipUnlock && (
+          {activeSignal && !requiresVipUnlock && (
+            <div className="mt-3 w-full rounded-lg border border-slate-800 bg-[#060d18] px-3 py-2 text-left text-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-slate-300">
+                <span>
+                  Entry: <strong className="text-white">{liveQuote || activeSignal.entryPrice}</strong>
+                </span>
+                <span className="text-sky-300">
+                  Confidence: <strong>{activeSignal.strength}%</strong>
+                </span>
+              </div>
+              {activeSignal.patternSummary && (
+                <div className="mt-1 truncate text-slate-400">
+                  {activeSignal.patternSummary}
+                </div>
+              )}
+              {apiExecutionLog && (
+                <div className="mt-1 border-t border-slate-800/80 pt-1 font-mono text-slate-300">
+                  {apiExecutionLog}
+                </div>
+              )}
+            </div>
+          )}
+
+          {!activeSignal && apiExecutionLog && !requiresVipUnlock && (
             <p className="mt-3 w-full rounded-lg border border-slate-800 bg-[#060d18] px-3 py-2 text-left font-mono text-[11px] text-slate-300">
               {apiExecutionLog}
             </p>

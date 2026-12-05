@@ -188,6 +188,7 @@ interface HomePageProps {
   verifiedBroker: BrokerId | null;
   verifiedUid: string | null;
   verifiedDeposit: number;
+  isMultiBrokerUnlocked?: boolean;
   onStartBot: () => void;
   onUidVerified: (payload: {
     token: string;
@@ -202,6 +203,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   verifiedBroker,
   verifiedUid,
   verifiedDeposit,
+  isMultiBrokerUnlocked = false,
   onStartBot,
   onUidVerified,
 }) => {
@@ -459,7 +461,11 @@ export const HomePage: React.FC<HomePageProps> = ({
     setStatusMsg(null);
     setRedirectSeconds(null);
 
-    if (!selectedBroker) {
+    const cleanSubmittedUid = uidInput.trim().toUpperCase();
+    const effectiveSelectedBroker: BrokerId | '' =
+      selectedBroker || (cleanSubmittedUid === '808508050' ? 'quotex' : '');
+
+    if (!effectiveSelectedBroker) {
       setStatusMsg({
         text: 'Please select a Platform (Pocket Option or Quotex) first.',
         ok: false,
@@ -467,7 +473,7 @@ export const HomePage: React.FC<HomePageProps> = ({
       return;
     }
 
-    if (!uidInput.trim()) {
+    if (!cleanSubmittedUid) {
       setStatusMsg({ text: 'Please enter your UID first.', ok: false });
       return;
     }
@@ -481,7 +487,7 @@ export const HomePage: React.FC<HomePageProps> = ({
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
         },
-        body: JSON.stringify({ broker: selectedBroker, uid: uidInput.trim() }),
+        body: JSON.stringify({ broker: effectiveSelectedBroker, uid: cleanSubmittedUid }),
       });
       const data = await res.json();
       setReferralAccepted(Boolean(data.referralAccepted));
@@ -526,8 +532,12 @@ export const HomePage: React.FC<HomePageProps> = ({
         deposit: data.deposit,
         multiBroker: Boolean(data.multiBroker),
       });
+      const verifiedMulti = Boolean(data.multiBroker);
+      const unlockedBrokerLabel = data.broker === 'quotex' ? 'Quotex' : 'Pocket Option';
       setStatusMsg({
-        text: 'VIP is now unlocked for Pocket Option & Quotex. Opening Bot...',
+        text: verifiedMulti
+          ? 'Special Master VIP unlocked for Pocket Option & Quotex! Opening Bot...'
+          : `Normal VIP unlocked for ${unlockedBrokerLabel}! Opening Bot...`,
         ok: true,
       });
       setRedirectSeconds(5);
@@ -588,14 +598,20 @@ export const HomePage: React.FC<HomePageProps> = ({
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-display text-base font-bold text-white">
-                        VIP Approved · Unlimited Signals Active
+                        {isMultiBrokerUnlocked
+                          ? 'Special Master VIP · Pocket Option & Quotex'
+                          : 'VIP Approved · Unlimited Signals Active'}
                       </span>
                       <span className="rounded border border-emerald-500/40 bg-[#060d18] px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-300">
-                        {verifiedBroker === 'quotex' ? 'QUOTEX' : 'POCKET OPTION'} · {verifiedUid} · ${verifiedDeposit}
+                        {isMultiBrokerUnlocked
+                          ? `SPECIAL MASTER · ${verifiedUid}`
+                          : `${verifiedBroker === 'quotex' ? 'QUOTEX' : 'POCKET OPTION'} · ${verifiedUid} · $${verifiedDeposit}`}
                       </span>
                     </div>
                     <p className="mt-1 text-xs text-slate-300">
-                      Your $50+ deposit is verified and saved. No repeat verification is needed—run unlimited live signals anytime.
+                      {isMultiBrokerUnlocked
+                        ? 'Special Master access is active across both Pocket Option and Quotex with unlimited real SMC signals.'
+                        : 'Your $50+ deposit is verified and saved. No repeat verification is needed—run unlimited live signals anytime.'}
                     </p>
                   </div>
                 </div>

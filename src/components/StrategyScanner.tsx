@@ -39,10 +39,17 @@ export const StrategyScanner: React.FC<StrategyScannerProps> = ({
 
         <ul className="mt-3 divide-y divide-slate-800/80">
           {strategies.map((item) => (
-            <li key={item.name} className="flex items-center justify-between py-2.5 text-sm">
-              <span className="text-slate-200">{item.name}</span>
+            <li key={item.name} className="flex items-center justify-between gap-3 py-2.5 text-sm">
+              <div className="min-w-0">
+                <div className="text-slate-200">{item.name}</div>
+                {item.detail && (
+                  <div className="truncate font-mono text-[11px] text-slate-400">
+                    {item.detail}
+                  </div>
+                )}
+              </div>
               <span
-                className={`text-xs font-semibold ${
+                className={`shrink-0 text-xs font-semibold ${
                   item.status === 'Strong Match'
                     ? 'text-emerald-400'
                     : item.status === 'Confirmed'

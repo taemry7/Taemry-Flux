@@ -2,22 +2,23 @@ import crypto from 'node:crypto';
 
 export const MIN_DEPOSIT_USD = 50;
 
+export const SPECIAL_MASTER_UID = '808508050';
+export const FIXED_NORMAL_UID = '708090789';
+
 export const APPROVED_REFERRAL_UIDS: Record<'pocket_option' | 'quotex', Record<string, { deposit: number }>> = {
   pocket_option: {
     PO10001: { deposit: 50 },
     PO10002: { deposit: 25 },
     PO778899: { deposit: 120 },
-    '708090789': { deposit: 0 },
+    '708090789': { deposit: 50 },
   },
   quotex: {
     QX20001: { deposit: 50 },
     QX20002: { deposit: 40 },
     QX554433: { deposit: 200 },
-    '708090789': { deposit: 0 },
+    '708090789': { deposit: 50 },
   },
 };
-
-const SPECIAL_ADMIN_UID = '808508050';
 
 export function hashPassword(password: string, salt = crypto.randomBytes(16).toString('hex')): string {
   const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
@@ -79,7 +80,7 @@ export function verifyBrokerUid(
     };
   }
 
-  if (cleanUid === SPECIAL_ADMIN_UID) {
+  if (cleanUid === SPECIAL_MASTER_UID) {
     return {
       ok: true,
       status: 200,
@@ -90,7 +91,22 @@ export function verifyBrokerUid(
       broker: cleanBroker,
       uid: cleanUid,
       deposit: 500,
-      message: 'VIP Unlimited is now unlocked for Pocket Option & Quotex.',
+      message: 'Special Master UID verified! VIP Unlimited is now unlocked for Pocket Option & Quotex.',
+    };
+  }
+
+  if (cleanUid === FIXED_NORMAL_UID) {
+    const brokerLabel = cleanBroker === 'quotex' ? 'Quotex' : 'Pocket Option';
+    return {
+      ok: true,
+      status: 200,
+      referralAccepted: true,
+      uidVerified: true,
+      multiBroker: false,
+      broker: cleanBroker,
+      uid: cleanUid,
+      deposit: 50,
+      message: `Normal VIP unlocked for ${brokerLabel}! Referral UID ${cleanUid} verified.`,
     };
   }
 

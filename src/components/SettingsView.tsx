@@ -25,6 +25,7 @@ interface SettingsViewProps {
   verifiedBroker: string | null;
   verifiedUid: string | null;
   verifiedDeposit: number;
+  isMultiBrokerUnlocked?: boolean;
   timezonePreference: string;
   activeTimeZone: string;
   timezoneLabel: string;
@@ -49,6 +50,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   verifiedBroker,
   verifiedUid,
   verifiedDeposit,
+  isMultiBrokerUnlocked = false,
   timezonePreference,
   activeTimeZone,
   timezoneLabel,
@@ -100,13 +102,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="flex items-center justify-between">
             <span className="text-slate-400">VIP Status</span>
             <span className={verifiedUid ? 'font-semibold text-emerald-400' : 'text-amber-400 font-medium'}>
-              {verifiedUid ? 'Verified (Unlimited)' : 'Standard (Unverified)'}
+              {verifiedUid
+                ? isMultiBrokerUnlocked
+                  ? 'Special Master (Unlimited)'
+                  : 'Normal VIP (Unlimited)'
+                : 'Standard (Unverified)'}
             </span>
           </div>
           <div className="flex items-center justify-between">
             <span className="text-slate-400">Platform</span>
             <span className="font-semibold text-white">
-              {verifiedBroker === 'pocket_option'
+              {isMultiBrokerUnlocked
+                ? 'POCKET OPTION & QUOTEX'
+                : verifiedBroker === 'pocket_option'
                 ? 'POCKET OPTION'
                 : verifiedBroker === 'quotex'
                 ? 'QUOTEX'

@@ -633,26 +633,115 @@ export function App() {
     }
 
     const activePairs = pairs.filter((p) => p.available !== false && p.payout > 0);
-    const pair = activePairs.find((p) => p.id === selectedPairId) ?? activePairs[0];
+    const explicitPair = selectedPairId
+      ? activePairs.find((p) => p.id === selectedPairId)
+      : undefined;
     const tf = timeframes.find((t) => t.label === selectedTimeframe) ?? timeframes[0];
-    if (!pair || !tf) return;
+    if (activePairs.length === 0 || !tf) return;
 
     const currentStake = calculateStake(baseStake, stepIndex);
     setIsScanning(true);
     setApiExecutionLog(null);
 
+    const fetchCandleAnalysis = async (candidate: MarketPair) => {
+      const liveSpot = liveSpotMap[candidate.symbol];
+      const basePrice =
+        typeof liveSpot === 'number' && Number.isFinite(liveSpot) && liveSpot > 0
+          ? liveSpot
+          : candidate.basePrice;
+      const params = new URLSearchParams({
+        broker: effectiveBroker,
+        symbol: candidate.symbol,
+        market: candidate.market,
+        seconds: String(tf.seconds),
+        basePrice: String(basePrice),
+        decimals: String(candidate.decimals),
+      });
+      const r = await fetch(`/api/market/candles?${params.toString()}`, {
+        cache: 'no-store',
+      });
+      if (!r.ok) return null;
+      const payload = (await r.json().catch(() => null)) as {
+        ok?: boolean;
+        source?: string;
+        spotPrice?: number;
+        candles?: Array<{
+          time: number;
+          open: number;
+          high: number;
+          low: number;
+          close: number;
+          volume?: number;
+        }>;
+        analysis?: { strength?: number };
+      } | null;
+      if (!payload?.ok || !Array.isArray(payload.candles)) return null;
+      return {
+        pair:
+          typeof payload.spotPrice === 'number' && payload.spotPrice > 0
+            ? { ...candidate, basePrice: payload.spotPrice }
+            : { ...candidate, basePrice },
+        candles: payload.candles,
+        source: payload.source || 'spot-anchored',
+        strength: payload.analysis?.strength ?? 82,
+      };
+    };
+
     window.setTimeout(async () => {
       const tradeTime = new Date();
-      const liveSpot = liveSpotMap[pair.symbol];
+      let chosenPair: MarketPair = explicitPair ?? activePairs[0];
+      let chosenCandles:
+        | Array<{ time: number; open: number; high: number; low: number; close: number; volume?: number }>
+        | undefined;
+      let chosenSource: string | undefined;
+
+      try {
+        if (explicitPair) {
+          const analyzed = await fetchCandleAnalysis(explicitPair);
+          if (analyzed) {
+            chosenPair = analyzed.pair;
+            chosenCandles = analyzed.candles;
+            chosenSource = analyzed.source;
+          }
+        } else {
+          // Auto Scan: evaluate top 3 active pairs (prefer live + high payout) for strongest SMC confluence
+          const candidates = [
+            ...activePairs.filter((p) => p.market === 'live').slice(0, 2),
+            ...activePairs.slice(0, 3),
+          ].filter((p, idx, arr) => arr.findIndex((x) => x.id === p.id) === idx).slice(0, 3);
+
+          const results = await Promise.allSettled(candidates.map((c) => fetchCandleAnalysis(c)));
+          let bestResult: Awaited<ReturnType<typeof fetchCandleAnalysis>> = null;
+          for (const res of results) {
+            if (res.status === 'fulfilled' && res.value) {
+              if (!bestResult || res.value.strength > bestResult.strength) {
+                bestResult = res.value;
+              }
+            }
+          }
+          if (bestResult) {
+            chosenPair = bestResult.pair;
+            chosenCandles = bestResult.candles;
+            chosenSource = bestResult.source;
+          }
+        }
+      } catch {
+        // Fallback smoothly to local spot-anchored SMC analysis
+      }
+
+      const liveSpot = liveSpotMap[chosenPair.symbol];
       const livePair =
-        typeof liveSpot === 'number' && Number.isFinite(liveSpot) && liveSpot > 0
-          ? { ...pair, basePrice: liveSpot }
-          : pair;
+        typeof liveSpot === 'number' && Number.isFinite(liveSpot) && liveSpot > 0 && !chosenCandles
+          ? { ...chosenPair, basePrice: liveSpot }
+          : chosenPair;
+
       const nextSignal: TradingSignal = {
         ...generateTradingSignal({
           pair: livePair,
           broker: effectiveBroker,
           timeframe: tf,
+          candles: chosenCandles,
+          dataSource: chosenSource,
           now: tradeTime,
         }),
         isFreeTrial: false,
@@ -706,7 +795,7 @@ export function App() {
         setIsScanning(false);
         setApiExecutionLog('Internet Error — Unable to reach live server.');
       }
-    }, 450);
+    }, 250);
   }, [
     isVipUnlocked,
     authToken,
@@ -1024,6 +1113,7 @@ export function App() {
                   verifiedBroker={verifiedBroker}
                   verifiedUid={verifiedUid}
                   verifiedDeposit={verifiedDeposit}
+                  isMultiBrokerUnlocked={isMultiBrokerUnlocked}
                   onStartBot={() => handleSelectTab('dashboard')}
                   onUidVerified={handleUidVerified}
                 />
@@ -1106,6 +1196,7 @@ export function App() {
                   verifiedBroker={verifiedBroker}
                   verifiedUid={verifiedUid}
                   verifiedDeposit={verifiedDeposit}
+                  isMultiBrokerUnlocked={isMultiBrokerUnlocked}
                   timezonePreference={timezonePreference}
                   activeTimeZone={activeTimeZone}
                   timezoneLabel={timezoneLabel}
