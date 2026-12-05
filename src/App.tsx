@@ -247,7 +247,7 @@ export function App() {
   );
   const [broker, setBroker] = useState<BrokerId>('pocket_option');
 
-  // Auth & $50+ Deposit Referral UID State (Bearer token kept strictly in JS memory)
+  // Auth & $50+ Deposit Referral UID State (HttpOnly cookie + optional in-memory Bearer token)
   const [isVerifyModalOpen, setIsVerifyModalOpen] = useState(false);
   const [authToken, setAuthToken] = useState('');
   const [verifiedBroker, setVerifiedBroker] = useState<BrokerId | null>(null);
@@ -617,7 +617,7 @@ export function App() {
   };
 
   const handleGenerateSignal = useCallback(() => {
-    if (!isVipUnlocked || !authToken || !verifiedUid) {
+    if (!isVipUnlocked || !verifiedUid) {
       setIsVerifyModalOpen(true);
       return;
     }
@@ -663,9 +663,11 @@ export function App() {
       try {
         const res = await fetch('/api/bot/signal', {
           method: 'POST',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${authToken}`,
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
           },
           body: JSON.stringify({
             pair: nextSignal.symbol,
@@ -741,6 +743,11 @@ export function App() {
       setVerifiedUid(uid);
       setVerifiedDeposit(deposit);
       setIsMultiBrokerUnlocked(Boolean(multiBroker));
+      try {
+        window.localStorage.removeItem('taemry_flux_pending_uid_v1');
+      } catch {
+        // Ignore storage errors
+      }
       applyBrokerSelection(nextBroker);
       if (activeSignal && activeSignal.broker !== nextBroker && !multiBroker) {
         setActiveSignal(null);
@@ -752,12 +759,110 @@ export function App() {
     [activeSignal, applyBrokerSelection]
   );
 
+  // Restore saved VIP session automatically via HttpOnly cookie or newly-approved pending UID
+  useEffect(() => {
+    if (appSurface !== 'main') return;
+    let active = true;
+
+    const restoreSession = async () => {
+      try {
+        const meRes = await fetch('/api/me', {
+          credentials: 'include',
+          cache: 'no-store',
+        });
+        if (meRes.ok) {
+          const meData = await meRes.json().catch(() => null);
+          const u = meData?.user;
+          if (
+            active &&
+            meData?.ok &&
+            u?.uidVerified &&
+            Number(u.deposit) >= 50 &&
+            (u.broker === 'pocket_option' || u.broker === 'quotex') &&
+            typeof u.uid === 'string' &&
+            u.uid
+          ) {
+            handleUidVerified({
+              token: '',
+              broker: u.broker,
+              uid: u.uid,
+              deposit: Number(u.deposit),
+              multiBroker: Boolean(u.multiBroker),
+            });
+            return;
+          }
+        }
+      } catch {
+        // Ignore transient startup network errors
+      }
+
+      try {
+        const rawPending = window.localStorage.getItem('taemry_flux_pending_uid_v1');
+        if (!rawPending) return;
+        const parsed = JSON.parse(rawPending) as { broker?: BrokerId; uid?: string };
+        if (
+          (parsed.broker !== 'pocket_option' && parsed.broker !== 'quotex') ||
+          typeof parsed.uid !== 'string' ||
+          !parsed.uid.trim()
+        ) {
+          return;
+        }
+        const checkRes = await fetch('/api/verify-uid', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
+          body: JSON.stringify({ broker: parsed.broker, uid: parsed.uid.trim() }),
+        });
+        const checkData = await checkRes.json().catch(() => null);
+        if (active && checkData?.ok && checkData.uidVerified) {
+          handleUidVerified({
+            token: checkData.token || '',
+            broker: checkData.broker,
+            uid: checkData.uid,
+            deposit: Number(checkData.deposit),
+            multiBroker: Boolean(checkData.multiBroker),
+          });
+        }
+      } catch {
+        // Ignore storage or transient network errors
+      }
+    };
+
+    void restoreSession();
+    const bgTimer = window.setInterval(() => {
+      if (active && !verifiedUid) {
+        try {
+          if (window.localStorage.getItem('taemry_flux_pending_uid_v1')) {
+            void restoreSession();
+          }
+        } catch {
+          // Ignore storage errors
+        }
+      }
+    }, 12000);
+
+    return () => {
+      active = false;
+      window.clearInterval(bgTimer);
+    };
+  }, [appSurface, verifiedUid, handleUidVerified]);
+
   const handleLogout = () => {
-    if (authToken) {
-      fetch('/api/logout', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${authToken}` },
-      }).catch(() => {});
+    fetch('/api/logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+      },
+    }).catch(() => {});
+    try {
+      window.localStorage.removeItem('taemry_flux_pending_uid_v1');
+    } catch {
+      // Ignore storage errors
     }
     setAuthToken('');
     setVerifiedBroker(null);
@@ -781,7 +886,7 @@ export function App() {
 
   const handlePlaceMiniTrade = useCallback(
     async (direction: SignalDirection): Promise<boolean> => {
-      if (!isVipUnlocked || !authToken || !verifiedUid) return false;
+      if (!isVipUnlocked || !verifiedUid) return false;
       if (
         (typeof navigator !== 'undefined' && !navigator.onLine) ||
         connectionReport.status === 'offline'
@@ -803,9 +908,11 @@ export function App() {
       try {
         const res = await fetch('/api/bot/signal', {
           method: 'POST',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${authToken}`,
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
           },
           body: JSON.stringify({
             pair: symbol,

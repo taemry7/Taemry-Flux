@@ -476,6 +476,213 @@ test('admin API enforces both server-side admin email and passcode before granti
     }).then((r) => r.json());
     assert.equal(clearRes.ok, true);
     assert.deepEqual(clearRes.attempts, []);
+
+    // Submitting a brand-new valid UID queues it automatically with a 30-minute wait timer
+    const pendingRes = await fetch(`${base}/api/verify-uid`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ broker: 'quotex', uid: '99887766' }),
+    });
+    const pendingData = await pendingRes.json();
+    assert.equal(pendingRes.status, 202);
+    assert.equal(pendingData.ok, false);
+    assert.equal(pendingData.pendingApproval, true);
+    assert.equal(pendingData.uid, '99887766');
+    assert.equal(pendingData.waitMinutes, 30);
+    assert.ok(pendingData.remainingSeconds > 1700 && pendingData.remainingSeconds <= 1800);
+
+    // Admin sees 99887766 automatically inside pendingRequests
+    const adminPendingCheck = await fetch(`${base}/api/admin/uids`, {
+      headers: { authorization: `Bearer ${okLoginRes.token}` },
+    }).then((r) => r.json());
+    assert.equal(
+      adminPendingCheck.pendingRequests.some(
+        (p: { broker: string; uid: string }) => p.broker === 'quotex' && p.uid === '99887766'
+      ),
+      true
+    );
+
+    // Admin approves pending UID -> saved into uids and removed from pendingRequests
+    const approveRes = await fetch(`${base}/api/admin/pending/approve`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${okLoginRes.token}`,
+      },
+      body: JSON.stringify({ broker: 'quotex', uid: '99887766', deposit: 50 }),
+    }).then((r) => r.json());
+    assert.equal(approveRes.ok, true);
+    assert.equal(
+      approveRes.uids.some(
+        (u: { broker: string; uid: string; deposit: number }) =>
+          u.broker === 'quotex' && u.uid === '99887766' && u.deposit === 50
+      ),
+      true
+    );
+    assert.equal(
+      approveRes.pendingRequests.some((p: { uid: string }) => p.uid === '99887766'),
+      false
+    );
+
+    // User enters again with approved UID -> unlocks VIP immediately and sets HttpOnly user session cookie
+    const unlockedRes = await fetch(`${base}/api/verify-uid`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ broker: 'quotex', uid: '99887766' }),
+    });
+    const userSetCookie = unlockedRes.headers.get('set-cookie') || '';
+    const userCookiePair = userSetCookie.split(';')[0];
+    assert.ok(userCookiePair.startsWith('taemry_user_session='));
+    assert.ok(userSetCookie.includes('HttpOnly'));
+
+    const unlockedData = await unlockedRes.json();
+    assert.equal(unlockedRes.status, 200);
+    assert.equal(unlockedData.ok, true);
+    assert.equal(unlockedData.uidVerified, true);
+    assert.equal(unlockedData.deposit, 50);
+    assert.ok(typeof unlockedData.token === 'string' && unlockedData.token.length > 20);
+
+    // Reloading app checks /api/me using cookie -> stays verified with zero re-verification
+    const meRes = await fetch(`${base}/api/me`, {
+      headers: { cookie: userCookiePair },
+    }).then((r) => r.json());
+    assert.equal(meRes.ok, true);
+    assert.equal(meRes.user.uid, '99887766');
+    assert.equal(meRes.user.uidVerified, true);
+    assert.equal(meRes.user.deposit, 50);
+
+    // Cookie-authenticated mutation without CSRF header/origin is rejected (403)
+    const csrfBlocked = await fetch(`${base}/api/bot/signal`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: userCookiePair },
+      body: JSON.stringify({ pair: 'EUR/USD', direction: 'CALL', stake: 10 }),
+    });
+    assert.equal(csrfBlocked.status, 403);
+
+    // Unlimited VIP signals succeed via cookie + X-Requested-With header without re-verifying UID
+    for (let sigIdx = 0; sigIdx < 5; sigIdx += 1) {
+      const sigRes = await fetch(`${base}/api/bot/signal`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-requested-with': 'XMLHttpRequest',
+          cookie: userCookiePair,
+        },
+        body: JSON.stringify({ pair: 'EUR/USD', direction: sigIdx % 2 === 0 ? 'CALL' : 'PUT', stake: 10 }),
+      });
+      const sigData = await sigRes.json();
+      assert.equal(sigRes.status, 200);
+      assert.equal(sigData.ok, true);
+      assert.equal(sigData.uid, '99887766');
+    }
+
+    // Admin HttpOnly cookie persists session across reloads (/api/admin/status returns authenticated: true)
+    const adminLoginFull = await fetch(`${base}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'admin-test@example.com', passcode: 'secret-pass-786' }),
+    });
+    const adminSetCookie = adminLoginFull.headers.get('set-cookie') || '';
+    const adminCookiePair = adminSetCookie.split(';')[0];
+    assert.ok(adminCookiePair.startsWith('taemry_admin_session='));
+    assert.ok(adminSetCookie.includes('HttpOnly'));
+
+    const persistedStatus = await fetch(`${base}/api/admin/status`, {
+      headers: { cookie: adminCookiePair },
+    }).then((r) => r.json());
+    assert.equal(persistedStatus.ok, true);
+    assert.equal(persistedStatus.authenticated, true);
+
+    const cookieUidsRes = await fetch(`${base}/api/admin/uids`, {
+      headers: { cookie: adminCookiePair },
+    }).then((r) => r.json());
+    assert.equal(cookieUidsRes.ok, true);
+
+    // Cleanup saved test UID & test dismiss pending route
+    await fetch(`${base}/api/admin/uids/quotex/99887766`, {
+      method: 'DELETE',
+      headers: { cookie: adminCookiePair, 'x-requested-with': 'XMLHttpRequest' },
+    });
+
+    const dismissQueueRes = await fetch(`${base}/api/verify-uid`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ broker: 'pocket_option', uid: '55443322' }),
+    });
+    assert.equal(dismissQueueRes.status, 202);
+    const dismissDelRes = await fetch(`${base}/api/admin/pending/pocket_option/55443322`, {
+      method: 'DELETE',
+      headers: { cookie: adminCookiePair, 'x-requested-with': 'XMLHttpRequest' },
+    }).then((r) => r.json());
+    assert.equal(dismissDelRes.ok, true);
+    assert.equal(
+      dismissDelRes.pendingRequests.some((p: { uid: string }) => p.uid === '55443322'),
+      false
+    );
+
+    // vip_users.txt requires admin auth and separates [VIP_VERIFIED] vs [UNVERIFIED]
+    const unauthVipTxt = await fetch(`${base}/api/admin/vip-users.txt`);
+    assert.equal(unauthVipTxt.status, 401);
+
+    const importSample = [
+      '[VIP_VERIFIED]',
+      'quotex | VIPTXT111 | $75.00 | VIP_VERIFIED',
+      '[UNVERIFIED]',
+      'pocket_option | LOWTXT222 | $20.00 | LOW_DEPOSIT',
+      'quotex | PENDTXT333 | $0.00 | PENDING_APPROVAL',
+    ].join('\n');
+
+    const importRes = await fetch(`${base}/api/admin/vip-users-import`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminCookiePair,
+        'x-requested-with': 'XMLHttpRequest',
+      },
+      body: JSON.stringify({ content: importSample, defaultBroker: 'quotex' }),
+    }).then((r) => r.json());
+    assert.equal(importRes.ok, true);
+    assert.equal(importRes.importedCount, 3);
+    assert.ok(importRes.verifiedCount >= 1);
+    assert.ok(importRes.unverifiedCount >= 2);
+
+    const jsonVipTxt = await fetch(`${base}/api/admin/vip-users.txt?format=json`, {
+      headers: { cookie: adminCookiePair },
+    }).then((r) => r.json());
+    assert.equal(jsonVipTxt.ok, true);
+    assert.equal(jsonVipTxt.filename, 'vip_users.txt');
+    const txtBody: string = jsonVipTxt.content;
+    const vipSectionIdx = txtBody.indexOf('[VIP_VERIFIED]');
+    const unverifiedSectionIdx = txtBody.indexOf('[UNVERIFIED]');
+    assert.ok(vipSectionIdx !== -1 && unverifiedSectionIdx !== -1 && vipSectionIdx < unverifiedSectionIdx);
+    const vipSection = txtBody.slice(vipSectionIdx, unverifiedSectionIdx);
+    const unverifiedSection = txtBody.slice(unverifiedSectionIdx);
+    assert.ok(vipSection.includes('VIPTXT111'));
+    assert.ok(!vipSection.includes('LOWTXT222'));
+    assert.ok(!vipSection.includes('PENDTXT333'));
+    assert.ok(unverifiedSection.includes('LOWTXT222'));
+    assert.ok(unverifiedSection.includes('PENDTXT333'));
+    assert.ok(!unverifiedSection.includes('VIPTXT111'));
+
+    const rawDownloadRes = await fetch(`${base}/api/admin/vip-users.txt`, {
+      headers: { cookie: adminCookiePair },
+    });
+    assert.equal(rawDownloadRes.status, 200);
+    assert.ok((rawDownloadRes.headers.get('content-disposition') || '').includes('vip_users.txt'));
+
+    // Cleanup imported vip_users.txt test records
+    await fetch(`${base}/api/admin/uids/quotex/VIPTXT111`, {
+      method: 'DELETE',
+      headers: { cookie: adminCookiePair, 'x-requested-with': 'XMLHttpRequest' },
+    });
+    await fetch(`${base}/api/admin/uids/pocket_option/LOWTXT222`, {
+      method: 'DELETE',
+      headers: { cookie: adminCookiePair, 'x-requested-with': 'XMLHttpRequest' },
+    });
+    await fetch(`${base}/api/admin/pending/quotex/PENDTXT333`, {
+      method: 'DELETE',
+      headers: { cookie: adminCookiePair, 'x-requested-with': 'XMLHttpRequest' },
+    });
   } finally {
     server.close();
     if (prevEmail === undefined) delete process.env.ADMIN_EMAIL;

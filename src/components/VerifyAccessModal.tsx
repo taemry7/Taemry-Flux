@@ -1,11 +1,18 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { X, ShieldCheck, CheckCircle2, Clock, Copy, Check, ExternalLink } from 'lucide-react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { X, ShieldCheck, CheckCircle2, Clock, Copy, Check, ExternalLink, RefreshCw } from 'lucide-react';
 import { type BrokerId } from '../lib/botEngine';
 
 const DEFAULT_REFERRAL_LINKS: Record<BrokerId, string> = {
   pocket_option: 'https://pocketoption.com/en/register',
   quotex: 'https://qxbroker.com/en/sign-up',
 };
+
+function formatWaitCountdown(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 function toSafeHttpsUrl(raw: unknown, fallback: string): string {
   if (typeof raw !== 'string') return fallback;
@@ -46,6 +53,12 @@ export const VerifyAccessModal: React.FC<VerifyAccessModalProps> = ({
   const [copiedBroker, setCopiedBroker] = useState<BrokerId | null>(null);
   const [referralAccepted, setReferralAccepted] = useState(false);
   const [pendingDeposit, setPendingDeposit] = useState<number | null>(null);
+  const [pendingApproval, setPendingApproval] = useState<{
+    broker: BrokerId;
+    uid: string;
+    expiresAt: string;
+  } | null>(null);
+  const [pendingSecondsLeft, setPendingSecondsLeft] = useState(0);
   const [statusMsg, setStatusMsg] = useState<{ text: string; ok: boolean } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const wasOpenRef = useRef(false);
@@ -118,6 +131,63 @@ export const VerifyAccessModal: React.FC<VerifyAccessModalProps> = ({
     }
   };
 
+  const checkPendingStatus = useCallback(
+    async (target: { broker: BrokerId; uid: string; expiresAt: string }) => {
+      try {
+        const res = await fetch('/api/verify-uid', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
+          body: JSON.stringify({ broker: target.broker, uid: target.uid }),
+        });
+        const data = await res.json();
+        if (data.ok && data.uidVerified) {
+          setPendingApproval(null);
+          setReferralAccepted(true);
+          setPendingDeposit(typeof data.deposit === 'number' ? data.deposit : 50);
+          onUidVerified({
+            token: data.token || '',
+            broker: data.broker,
+            uid: data.uid,
+            deposit: data.deposit,
+            multiBroker: Boolean(data.multiBroker),
+          });
+          setStatusMsg({ text: data.message, ok: true });
+        } else if (data.pendingApproval && data.expiresAt) {
+          setPendingApproval({
+            broker: data.broker || target.broker,
+            uid: data.uid || target.uid,
+            expiresAt: data.expiresAt,
+          });
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    },
+    [onUidVerified]
+  );
+
+  useEffect(() => {
+    if (!isOpen || !pendingApproval || verifiedUid) return;
+    const sync = () => {
+      setPendingSecondsLeft(
+        Math.max(0, Math.ceil((Date.parse(pendingApproval.expiresAt) - Date.now()) / 1000))
+      );
+    };
+    sync();
+    const tickId = window.setInterval(sync, 1000);
+    const pollId = window.setInterval(() => {
+      void checkPendingStatus(pendingApproval);
+    }, 10000);
+    return () => {
+      window.clearInterval(tickId);
+      window.clearInterval(pollId);
+    };
+  }, [isOpen, pendingApproval, verifiedUid, checkPendingStatus]);
+
   const handleVerifyUid = async (e: React.FormEvent) => {
     e.preventDefault();
     setStatusMsg(null);
@@ -130,14 +200,37 @@ export const VerifyAccessModal: React.FC<VerifyAccessModalProps> = ({
     try {
       const res = await fetch('/api/verify-uid', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
         body: JSON.stringify({ broker, uid: uid.trim() }),
       });
       const data = await res.json();
       setReferralAccepted(Boolean(data.referralAccepted));
       setPendingDeposit(typeof data.deposit === 'number' ? data.deposit : null);
 
+      if (data.pendingApproval && data.expiresAt) {
+        setPendingApproval({
+          broker: data.broker || broker,
+          uid: data.uid || uid.trim().toUpperCase(),
+          expiresAt: data.expiresAt,
+        });
+        setPendingSecondsLeft(
+          Math.max(0, Math.ceil((Date.parse(data.expiresAt) - Date.now()) / 1000))
+        );
+        setStatusMsg({
+          text:
+            data.message ||
+            'UID submitted to Admin for approval. Please wait up to 30 minutes.',
+          ok: false,
+        });
+        return;
+      }
+
       if (!data.ok || !data.uidVerified) {
+        setPendingApproval(null);
         setStatusMsg({
           text: data.message || 'UID verification failed.',
           ok: false,
@@ -145,6 +238,7 @@ export const VerifyAccessModal: React.FC<VerifyAccessModalProps> = ({
         return;
       }
 
+      setPendingApproval(null);
       onUidVerified({
         token: data.token || '',
         broker: data.broker,
@@ -328,6 +422,27 @@ export const VerifyAccessModal: React.FC<VerifyAccessModalProps> = ({
           )}
         </form>
 
+        {pendingApproval && !verifiedUid && (
+          <div className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs">
+            <div>
+              <div className="font-semibold text-amber-200">
+                Pending Admin Approval ({pendingApproval.uid})
+              </div>
+              <div className="font-mono text-[11px] text-amber-300">
+                Wait up to 30 min · {pendingSecondsLeft > 0 ? formatWaitCountdown(pendingSecondsLeft) : 'Reviewing'}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void checkPendingStatus(pendingApproval)}
+              className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25 cursor-pointer"
+            >
+              <RefreshCw className="h-3 w-3" aria-hidden="true" />
+              <span>Check</span>
+            </button>
+          </div>
+        )}
+
         {statusMsg && (
           <div
             role="status"
@@ -335,7 +450,7 @@ export const VerifyAccessModal: React.FC<VerifyAccessModalProps> = ({
             className={`mt-4 rounded-lg px-3 py-2.5 text-xs font-medium ${
               statusMsg.ok
                 ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                : referralAccepted
+                : referralAccepted || pendingApproval
                 ? 'border border-amber-500/40 bg-amber-500/15 text-amber-300'
                 : 'border border-rose-500/40 bg-rose-500/15 text-rose-300'
             }`}
