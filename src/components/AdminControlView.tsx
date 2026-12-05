@@ -88,9 +88,11 @@ export const AdminControlView: React.FC = () => {
 
   const checkAdminStatus = useCallback(async () => {
     setStatusError(null);
+    let lastStatus = 0;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         const res = await fetch('/api/admin/status', { cache: 'no-store' });
+        lastStatus = res.status;
         const { data } = await readJsonSafe<{ ok?: boolean; needsSetup?: boolean }>(res);
         if (res.ok && data?.ok) {
           setNeedsSetup(Boolean(data.needsSetup));
@@ -101,11 +103,15 @@ export const AdminControlView: React.FC = () => {
         // retry once after short delay
       }
       if (attempt === 0) {
-        await new Promise((resolve) => window.setTimeout(resolve, 400));
+        await new Promise((resolve) => window.setTimeout(resolve, 600));
       }
     }
     setNeedsSetup((prev) => (prev === null ? false : prev));
-    setStatusError('Admin server is waking up or unreachable. Click Retry or try signing in.');
+    setStatusError(
+      lastStatus === 404
+        ? 'Admin API returned HTTP 404 on this host. Redeploy the latest /api config or open Admin Control on the live app server.'
+        : 'Admin server is waking up or unreachable. Click Retry or try signing in.'
+    );
   }, []);
 
   useEffect(() => {
@@ -225,9 +231,11 @@ export const AdminControlView: React.FC = () => {
       if (!res.ok || !data?.ok || !data?.token) {
         setAuthError(
           data?.message ||
-            (res.status >= 500
+            (res.status === 404
+              ? 'Admin API route not found (HTTP 404) on this domain. Redeploy latest backend API or sign in from the live app URL.'
+              : res.status >= 500
               ? `Server error (${res.status}). Please try again in a moment.`
-              : 'Authentication failed.')
+              : `Authentication failed (HTTP ${res.status}).`)
         );
         return;
       }
