@@ -107,7 +107,7 @@ export const SignalDial: React.FC<SignalDialProps> = ({
       flashTimerRef.current = window.setTimeout(() => {
         setShowTradeFlash(false);
         flashTimerRef.current = null;
-      }, 2000);
+      }, 1400);
     };
 
     if (!activeSignal || activeSignal.outcome !== 'PENDING') {
@@ -164,10 +164,10 @@ export const SignalDial: React.FC<SignalDialProps> = ({
           data-testid="fullscreen-trade-flash"
           role="status"
           aria-live="assertive"
-          className={`trade-backdrop-flash perspective-3d-scene pointer-events-none fixed inset-0 z-50 flex flex-col items-center justify-center px-6 text-center backdrop-blur-sm ${
+          className={`trade-backdrop-flash perspective-3d-scene pointer-events-none fixed inset-0 z-50 flex flex-col items-center justify-center px-6 text-center backdrop-blur-[2px] ${
             activeSignal.direction === 'CALL'
-              ? 'bg-[radial-gradient(circle_at_center,rgba(16,185,129,0.38)_0%,rgba(6,13,24,0.82)_72%)]'
-              : 'bg-[radial-gradient(circle_at_center,rgba(244,63,94,0.38)_0%,rgba(6,13,24,0.82)_72%)]'
+              ? 'bg-[radial-gradient(circle_at_center,rgba(16,185,129,0.28)_0%,rgba(6,13,24,0.48)_72%)]'
+              : 'bg-[radial-gradient(circle_at_center,rgba(244,63,94,0.28)_0%,rgba(6,13,24,0.48)_72%)]'
           }`}
         >
           <div className="trade-screen-flash-3d flex flex-col items-center">

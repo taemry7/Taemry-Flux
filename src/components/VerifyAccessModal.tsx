@@ -102,8 +102,6 @@ export const VerifyAccessModal: React.FC<VerifyAccessModalProps> = ({
     wasOpenRef.current = isOpen;
   }, [isOpen, defaultBroker, verifiedUid, verifiedDeposit]);
 
-  if (!isOpen) return null;
-
   const activeReferralUrl = referralLinks[broker];
   const activeBrokerLabel = broker === 'quotex' ? 'Quotex' : 'Pocket Option';
 
@@ -187,6 +185,8 @@ export const VerifyAccessModal: React.FC<VerifyAccessModalProps> = ({
       window.clearInterval(pollId);
     };
   }, [isOpen, pendingApproval, verifiedUid, checkPendingStatus]);
+
+  if (!isOpen) return null;
 
   const handleVerifyUid = async (e: React.FormEvent) => {
     e.preventDefault();

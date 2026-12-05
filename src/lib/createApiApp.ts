@@ -522,7 +522,25 @@ function buildRegistryMap(uidMap: Map<string, SavedUidRecord>): UidRegistryMap {
   return registry;
 }
 
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+function loadOrCreateSessionSecret(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim()) {
+    return process.env.SESSION_SECRET.trim();
+  }
+  const secretPath = resolveStoreFile('session-secret.txt');
+  try {
+    if (fs.existsSync(secretPath)) {
+      const existing = fs.readFileSync(secretPath, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    atomicWriteText(secretPath, generated);
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const SESSION_SECRET = loadOrCreateSessionSecret();
 
 const ADMIN_COOKIE_NAME = 'taemry_admin_session';
 const USER_COOKIE_NAME = 'taemry_user_session';

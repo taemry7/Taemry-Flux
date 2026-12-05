@@ -15,9 +15,10 @@ export const StrategyScanner: React.FC<StrategyScannerProps> = ({
   timeZone,
   onViewAllHistory,
 }) => {
-  const strategies: StrategyCheck[] = activeSignal
-    ? activeSignal.strategies
-    : STRATEGY_NAMES.map((name) => ({ name, status: 'Aligned' }));
+  const strategies: StrategyCheck[] =
+    activeSignal && Array.isArray(activeSignal.strategies) && activeSignal.strategies.length > 0
+      ? activeSignal.strategies
+      : STRATEGY_NAMES.map((name) => ({ name, status: 'Aligned' }));
 
   const formatTime = (iso: string) => {
     try {

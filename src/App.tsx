@@ -62,7 +62,20 @@ function loadPersistedTradingState(): {
       window.localStorage.getItem(STORAGE_KEY) || window.localStorage.getItem(LEGACY_STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    if (!parsed || typeof parsed !== 'object') return {};
+    if (Array.isArray(parsed.signals)) {
+      parsed.signals = parsed.signals.filter(
+        (s: unknown): s is TradingSignal =>
+          Boolean(
+            s &&
+              typeof s === 'object' &&
+              typeof (s as TradingSignal).id === 'string' &&
+              typeof (s as TradingSignal).symbol === 'string' &&
+              typeof (s as TradingSignal).direction === 'string'
+          )
+      );
+    }
+    return parsed;
   } catch {
     return {};
   }
