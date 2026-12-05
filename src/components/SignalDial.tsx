@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Play, ArrowUpRight, ArrowDownRight, TrendingUp, TrendingDown } from 'lucide-react';
+import { Play, ArrowUpRight, ArrowDownRight, TrendingUp, TrendingDown, Bell, BellRing } from 'lucide-react';
 import {
   formatClock24h,
   type AssetCategory,
@@ -44,6 +44,10 @@ interface SignalDialProps {
   verifiedDeposit: number;
   requiresVipUnlock: boolean;
   autoScanState?: AutoScanRotationState;
+  isNotifSignalsActive?: boolean;
+  notifStatusNote?: string | null;
+  onToggleNotifSignals?: () => void;
+  onSendSignalNotification?: () => void;
   onOpenVerify: () => void;
   onGenerateSignal: () => void;
 }
@@ -73,6 +77,10 @@ export const SignalDial: React.FC<SignalDialProps> = ({
   verifiedUid,
   requiresVipUnlock,
   autoScanState,
+  isNotifSignalsActive = false,
+  notifStatusNote,
+  onToggleNotifSignals,
+  onSendSignalNotification,
   onOpenVerify,
   onGenerateSignal,
 }) => {
@@ -517,6 +525,61 @@ export const SignalDial: React.FC<SignalDialProps> = ({
             <p className="mt-3 w-full rounded-lg border border-slate-800 bg-[#060d18] px-3 py-2 text-left font-mono text-[11px] text-slate-300">
               {apiExecutionLog}
             </p>
+          )}
+
+          {onToggleNotifSignals && (
+            <div
+              data-testid="notification-signal-bar"
+              className={`mt-3 flex w-full flex-col gap-2 rounded-lg border px-3.5 py-2.5 text-left sm:flex-row sm:items-center sm:justify-between ${
+                isNotifSignalsActive
+                  ? 'border-emerald-500/35 bg-emerald-500/10'
+                  : 'border-slate-800 bg-[#060d18]/90'
+              }`}
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                {isNotifSignalsActive ? (
+                  <BellRing className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                ) : (
+                  <Bell className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" aria-hidden="true" />
+                )}
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-white">
+                    {isNotifSignalsActive
+                      ? 'Notification Signals Active'
+                      : 'Get Trade Signals in Notifications'}
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    {notifStatusNote ||
+                      (isNotifSignalsActive
+                        ? 'Signals & a "New Signal" button appear in your notification bar.'
+                        : 'Enable alerts to view signals & tap "New Signal" right from notifications.')}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                {isNotifSignalsActive && onSendSignalNotification && (
+                  <button
+                    type="button"
+                    onClick={onSendSignalNotification}
+                    className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-[11px] font-bold text-sky-200 hover:bg-sky-500/25 cursor-pointer"
+                  >
+                    Push to Notif Bar
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onToggleNotifSignals}
+                  className={`rounded-lg px-3 py-1.5 text-[11px] font-bold cursor-pointer ${
+                    isNotifSignalsActive
+                      ? 'border border-slate-700 bg-[#060d18] text-slate-300 hover:text-white'
+                      : 'bg-sky-600 text-white hover:bg-sky-500'
+                  }`}
+                >
+                  {isNotifSignalsActive ? 'Turn Off' : 'Enable Notif Signals'}
+                </button>
+              </div>
+            </div>
           )}
         </div>
       </div>

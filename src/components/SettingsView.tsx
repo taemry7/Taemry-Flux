@@ -10,6 +10,7 @@ import {
   Share,
   MoreVertical,
   X,
+  BellRing,
 } from 'lucide-react';
 import { getAllWorldTimezoneOptions, getUtcOffsetLabel } from '../lib/timezone';
 import { usePWAInstall, type InstallOutcome } from '../lib/usePWAInstall';
@@ -35,6 +36,10 @@ interface SettingsViewProps {
   onChangeTimezone: (nextPref: string) => void;
   onOpenVerify: () => void;
   onLogout: () => void;
+  isNotifSignalsActive?: boolean;
+  notifPermissionState?: string;
+  onToggleNotifSignals?: () => void;
+  onSendSignalNotification?: () => void;
 }
 
 function getProgressWidthClass(pct: number): string {
@@ -60,6 +65,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onChangeTimezone,
   onOpenVerify,
   onLogout,
+  isNotifSignalsActive = false,
+  notifPermissionState = 'default',
+  onToggleNotifSignals,
+  onSendSignalNotification,
 }) => {
   const worldOptions = useMemo(() => getAllWorldTimezoneOptions(), []);
   const {
@@ -168,6 +177,70 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           )}
         </div>
       </section>
+
+      {/* Notification Trade Signals Card */}
+      {onToggleNotifSignals && (
+        <section
+          data-testid="settings-notification-signals"
+          className="rounded-xl border border-emerald-500/30 bg-[#0b1628] p-5 sm:p-6"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-emerald-300">
+                <BellRing className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div>
+                <h2 className="font-display text-lg font-bold text-white">
+                  Notification Trade Signals
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Receive BUY/SELL signals in your notification bar &amp; tap &quot;New Signal&quot; right from notifications
+                </p>
+              </div>
+            </div>
+            <span
+              className={`shrink-0 rounded-lg border px-2.5 py-1 font-mono text-xs font-bold ${
+                isNotifSignalsActive
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                  : 'border-slate-700 bg-[#060d18] text-slate-400'
+              }`}
+            >
+              {isNotifSignalsActive ? 'ACTIVE' : 'OFF'}
+            </span>
+          </div>
+
+          {notifPermissionState === 'denied' && (
+            <p className="mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+              Browser notifications are blocked in site settings. Allow Notifications for this site in Chrome settings to receive alerts in the notification bar.
+            </p>
+          )}
+
+          <div className="mt-4 flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={onToggleNotifSignals}
+              className={`inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-xs font-bold cursor-pointer ${
+                isNotifSignalsActive
+                  ? 'border border-slate-700 bg-[#060d18] text-slate-200 hover:text-white'
+                  : 'bg-emerald-600 text-white hover:bg-emerald-500'
+              }`}
+            >
+              <BellRing className="h-4 w-4" aria-hidden="true" />
+              <span>{isNotifSignalsActive ? 'Disable Notification Signals' : 'Enable Notification Signals'}</span>
+            </button>
+
+            {isNotifSignalsActive && onSendSignalNotification && (
+              <button
+                type="button"
+                onClick={onSendSignalNotification}
+                className="inline-flex items-center gap-2 rounded-lg border border-sky-500/40 bg-sky-500/15 px-4 py-2.5 text-xs font-bold text-sky-200 hover:bg-sky-500/25 cursor-pointer"
+              >
+                <span>Push Signal Bar to Notification</span>
+              </button>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Complete Mobile App Download Card (iOS & Android · 35 MB) */}
       {appConfig.appDownloadEnabled && (

@@ -13,8 +13,13 @@ import { MobileBottomNav } from './components/MobileBottomNav';
 import { NetworkStatusBanner } from './components/NetworkStatusBanner';
 import { AdminControlView } from './components/AdminControlView';
 import { LiveCandlesBackground } from './components/LiveCandlesBackground';
-import { TaemryBotPermissionModal } from './components/TaemryBotPermissionModal';
-import { TaemryBotFloatingOverlay } from './components/TaemryBotFloatingOverlay';
+import {
+  getNotificationPermissionState,
+  requestSignalNotificationPermission,
+  showNotificationReadyBanner,
+  showTradeSignalNotification,
+  type NotificationPermissionState,
+} from './lib/signalNotifications';
 import {
   evaluateConnectionHealth,
   getPageTransitionDelayMs,
@@ -38,7 +43,6 @@ import {
   type AutoScanRotationState,
   type BrokerId,
   type MarketPair,
-  type SignalDirection,
   type TradingSignal,
 } from './lib/botEngine';
 import {
@@ -51,7 +55,7 @@ import {
 const STORAGE_KEY = 'taemry_flux_trading_state_v1';
 const TIMEZONE_STORAGE_KEY = 'taemry_flux_timezone_v1';
 const LEGACY_STORAGE_KEY = 'apexsignal_trading_state_v1';
-const BOT_OVERLAY_PERMS_KEY = 'taemry_flux_bot_overlay_perms_v1';
+const NOTIF_SIGNALS_STORAGE_KEY = 'taemry_flux_notif_signals_v1';
 const ACTIVE_TAB_STORAGE_KEY = 'taemry_flux_active_tab_v1';
 const VIP_SESSION_STORAGE_KEY = 'taemry_flux_vip_session_v1';
 const WORKSPACE_PREFS_STORAGE_KEY = 'taemry_flux_workspace_prefs_v1';
@@ -381,8 +385,6 @@ export function App() {
   const [verifiedDeposit, setVerifiedDeposit] = useState(initialVipSession.deposit);
   const [isMultiBrokerUnlocked, setIsMultiBrokerUnlocked] = useState(initialVipSession.multiBroker);
 
-  const isVipUnlocked = true;
-
   const [appConfig, setAppConfig] = useState<PublicAppConfig>({
     botShortcutEnabled: true,
     appDownloadEnabled: true,
@@ -416,59 +418,41 @@ export function App() {
     };
   }, []);
 
-  const [chromePermGranted, setChromePermGranted] = useState<boolean>(() => {
+  const [notifPermissionState, setNotifPermissionState] = useState<NotificationPermissionState>(() =>
+    getNotificationPermissionState()
+  );
+  const [notifSignalsEnabled, setNotifSignalsEnabled] = useState<boolean>(() => {
     try {
-      const raw = window.localStorage.getItem(BOT_OVERLAY_PERMS_KEY);
-      if (!raw) return false;
-      const parsed = JSON.parse(raw) as { chromeGranted?: boolean };
-      return Boolean(parsed?.chromeGranted);
+      return window.localStorage.getItem(NOTIF_SIGNALS_STORAGE_KEY) !== 'false';
     } catch {
-      return false;
+      return true;
     }
   });
-  const [mobileDisplayPermGranted, setMobileDisplayPermGranted] = useState<boolean>(() => {
-    try {
-      const raw = window.localStorage.getItem(BOT_OVERLAY_PERMS_KEY);
-      if (!raw) return false;
-      const parsed = JSON.parse(raw) as { mobileDisplayGranted?: boolean };
-      return Boolean(parsed?.mobileDisplayGranted);
-    } catch {
-      return false;
-    }
-  });
-  const [isBotShortcutEnabled, setIsBotShortcutEnabled] = useState<boolean>(() => {
-    try {
-      const raw = window.localStorage.getItem(BOT_OVERLAY_PERMS_KEY);
-      if (!raw) return false;
-      const parsed = JSON.parse(raw) as {
-        chromeGranted?: boolean;
-        mobileDisplayGranted?: boolean;
-        shortcutEnabled?: boolean;
-      };
-      return Boolean(
-        parsed?.chromeGranted && parsed?.mobileDisplayGranted && parsed?.shortcutEnabled
-      );
-    } catch {
-      return false;
-    }
-  });
-  const [isBotPermModalOpen, setIsBotPermModalOpen] = useState(false);
-  const [placedSignalKey, setPlacedSignalKey] = useState<string | null>(null);
+  const [notifStatusNote, setNotifStatusNote] = useState<string | null>(null);
+
+  const isNotifSignalsActive = notifSignalsEnabled && notifPermissionState === 'granted';
+  const notifSignalsEnabledRef = useRef(notifSignalsEnabled);
+  notifSignalsEnabledRef.current = notifSignalsEnabled;
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(
-        BOT_OVERLAY_PERMS_KEY,
-        JSON.stringify({
-          chromeGranted: chromePermGranted,
-          mobileDisplayGranted: mobileDisplayPermGranted,
-          shortcutEnabled: isBotShortcutEnabled,
-        })
-      );
+      window.localStorage.setItem(NOTIF_SIGNALS_STORAGE_KEY, notifSignalsEnabled ? 'true' : 'false');
     } catch {
       // Ignore storage quota errors
     }
-  }, [chromePermGranted, mobileDisplayPermGranted, isBotShortcutEnabled]);
+  }, [notifSignalsEnabled]);
+
+  useEffect(() => {
+    const syncPermission = () => {
+      setNotifPermissionState(getNotificationPermissionState());
+    };
+    window.addEventListener('focus', syncPermission);
+    document.addEventListener('visibilitychange', syncPermission);
+    return () => {
+      window.removeEventListener('focus', syncPermission);
+      document.removeEventListener('visibilitychange', syncPermission);
+    };
+  }, []);
 
   const isBrokerLocked = Boolean(verifiedUid && verifiedBroker && !isMultiBrokerUnlocked);
   const effectiveBroker = isMultiBrokerUnlocked
@@ -606,7 +590,7 @@ export function App() {
       window.localStorage.setItem(
         STORAGE_KEY,
         JSON.stringify({
-          signals: signals.slice(0, 100),
+          signals: signals.slice(0, 1000),
           baseStake,
           payoutPercent,
           stepIndex,
@@ -823,6 +807,14 @@ export function App() {
     setIsScanning(true);
     setApiExecutionLog(null);
 
+    const pendingPermPromise =
+      notifSignalsEnabledRef.current && getNotificationPermissionState() === 'default'
+        ? requestSignalNotificationPermission().then((perm) => {
+            setNotifPermissionState(perm);
+            return perm;
+          })
+        : null;
+
     const fetchCandleAnalysis = async (candidate: MarketPair) => {
       const liveSpot = liveSpotMap[candidate.symbol];
       const basePrice =
@@ -1007,6 +999,25 @@ export function App() {
             ? `VIP Live · ${String(resData.broker).replace('_', ' ').toUpperCase()} · ${resData.uid} · $${resData.executed.stake} ${resData.executed.direction}`
             : `VIP Live · Place at ${entryClock} · ${String(resData.broker).replace('_', ' ').toUpperCase()} · ${resData.uid} · $${resData.executed.stake} ${resData.executed.direction}`
         );
+        if (notifSignalsEnabledRef.current) {
+          const perm = pendingPermPromise
+            ? await pendingPermPromise
+            : getNotificationPermissionState();
+          if (perm === 'granted') {
+            const actionLabel = nextSignal.direction === 'CALL' ? 'BUY' : 'SELL';
+            void showTradeSignalNotification({
+              signal: nextSignal,
+              stake: currentStake,
+              timeZone: activeTimeZone,
+            }).then((sent) => {
+              if (sent) {
+                setNotifStatusNote(
+                  `Notification sent: ${actionLabel} ${nextSignal.symbol} · Entry ${entryClock}`
+                );
+              }
+            });
+          }
+        }
       } catch {
         setIsScanning(false);
         setApiExecutionLog('Internet Error — Unable to reach live server.');
@@ -1172,95 +1183,135 @@ export function App() {
     setApiExecutionLog(null);
   };
 
-  const handleToggleBotShortcut = useCallback(() => {
-    if (!chromePermGranted || !mobileDisplayPermGranted) {
-      setIsBotPermModalOpen(true);
+  const dispatchNotificationBanner = useCallback(async () => {
+    const currentStake = calculateStake(baseStake, stepIndex);
+    if (visibleActiveSignal) {
+      const sent = await showTradeSignalNotification({
+        signal: visibleActiveSignal,
+        stake: currentStake,
+        timeZone: activeTimeZone,
+      });
+      setNotifStatusNote(
+        sent
+          ? `Signal pushed to your notification bar (${visibleActiveSignal.symbol}).`
+          : 'Unable to show notification — check browser notification settings.'
+      );
       return;
     }
-    setIsBotShortcutEnabled((prev) => !prev);
-  }, [chromePermGranted, mobileDisplayPermGranted]);
 
-  const handlePlaceMiniTrade = useCallback(
-    async (direction: SignalDirection): Promise<boolean> => {
-      if (
-        (typeof navigator !== 'undefined' && !navigator.onLine) ||
-        connectionReport.status === 'offline'
-      ) {
-        setApiExecutionLog('Internet Error — Live server connection required.');
-        return false;
-      }
+    const activePairs = pairs.filter((p) => p.available !== false && p.payout > 0);
+    const targetPair =
+      (selectedPairId ? activePairs.find((p) => p.id === selectedPairId) : undefined) ??
+      autoScanState.currentPair ??
+      activePairs[0];
+    const tf = timeframes.find((t) => t.label === selectedTimeframe) ?? timeframes[0];
+    if (!targetPair || !tf) return;
 
-      const activePairs = pairs.filter((p) => p.available !== false && p.payout > 0);
-      const targetPair =
-        (visibleActiveSignal &&
-          activePairs.find((p) => p.id === visibleActiveSignal.pairId)) ??
-        activePairs.find((p) => p.id === selectedPairId) ??
-        autoScanState.currentPair ??
-        activePairs[0];
-      const symbol = visibleActiveSignal?.symbol ?? targetPair?.symbol ?? 'EUR/USD';
-      const currentStake = calculateStake(baseStake, stepIndex);
-      const actionLabel = direction === 'CALL' ? 'BUY' : 'SELL';
+    const sent = await showNotificationReadyBanner({
+      broker: effectiveBroker,
+      symbol: targetPair.symbol,
+      market: targetPair.market,
+      timeframe: tf.label,
+      seconds: tf.seconds,
+      basePrice: liveSpotMap[targetPair.symbol] || targetPair.basePrice,
+      decimals: targetPair.decimals,
+      stake: currentStake,
+    });
+    setNotifStatusNote(
+      sent
+        ? 'Notification Trade Signals active — tap "New Signal" in the notification bar anytime.'
+        : 'Unable to show notification — check browser notification settings.'
+    );
+  }, [
+    activeTimeZone,
+    autoScanState.currentPair,
+    baseStake,
+    effectiveBroker,
+    liveSpotMap,
+    pairs,
+    selectedPairId,
+    selectedTimeframe,
+    stepIndex,
+    timeframes,
+    visibleActiveSignal,
+  ]);
 
-      try {
-        const activeToken = await ensureAutoSessionToken();
-        const res = await fetch('/api/bot/signal', {
-          method: 'POST',
-          credentials: 'include',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'XMLHttpRequest',
-            ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
-          },
-          body: JSON.stringify({
-            pair: symbol,
-            direction,
-            stake: currentStake,
-          }),
-        });
-        const data = await res.json().catch(() => null);
-        if (res.ok && data?.ok) {
-          if (visibleActiveSignal) {
-            setPlacedSignalKey(visibleActiveSignal.id);
-          }
-          setApiExecutionLog(
-            `Placed Live ${actionLabel} · ${symbol} · $${currentStake}`
-          );
-          try {
-            if ('Notification' in window && Notification.permission === 'granted') {
-              new Notification(`TAEMRY BOT · ${actionLabel} Placed`, {
-                body: `${symbol} · $${currentStake}`,
-              });
-            }
-          } catch {
-            // Ignore restricted notification context
-          }
-          return true;
+  const handleToggleNotifSignals = useCallback(async () => {
+    if (isNotifSignalsActive) {
+      setNotifSignalsEnabled(false);
+      setNotifStatusNote('Notification trade signals paused.');
+      return;
+    }
+
+    const perm = await requestSignalNotificationPermission();
+    setNotifPermissionState(perm);
+    if (perm === 'granted') {
+      setNotifSignalsEnabled(true);
+      await dispatchNotificationBanner();
+      return;
+    }
+
+    setNotifSignalsEnabled(false);
+    if (perm === 'unsupported') {
+      setNotifStatusNote('Browser notifications are not supported on this device/browser.');
+    } else {
+      setNotifStatusNote(
+        'Notification permission blocked — allow Notifications in Chrome site settings to receive signals.'
+      );
+    }
+  }, [dispatchNotificationBanner, isNotifSignalsActive]);
+
+  const handleSendSignalNotification = useCallback(async () => {
+    const perm = await requestSignalNotificationPermission();
+    setNotifPermissionState(perm);
+    if (perm !== 'granted') {
+      setNotifSignalsEnabled(false);
+      setNotifStatusNote(
+        perm === 'unsupported'
+          ? 'Browser notifications are not supported on this device/browser.'
+          : 'Allow Notifications in Chrome site settings first.'
+      );
+      return;
+    }
+    if (!notifSignalsEnabled) {
+      setNotifSignalsEnabled(true);
+    }
+    await dispatchNotificationBanner();
+  }, [dispatchNotificationBanner, notifSignalsEnabled]);
+
+  const handleGenerateSignalRef = useRef(handleGenerateSignal);
+  handleGenerateSignalRef.current = handleGenerateSignal;
+  const visibleActiveSignalRef = useRef(visibleActiveSignal);
+  visibleActiveSignalRef.current = visibleActiveSignal;
+  const stakeRef = useRef(calculateStake(baseStake, stepIndex));
+  stakeRef.current = calculateStake(baseStake, stepIndex);
+  const activeTimeZoneRef = useRef(activeTimeZone);
+  activeTimeZoneRef.current = activeTimeZone;
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const msgType = event.data?.type;
+      if (msgType === 'TAEMRY_REQUEST_NEXT_SIGNAL') {
+        const current = visibleActiveSignalRef.current;
+        if (current && current.outcome === 'PENDING') {
+          void showTradeSignalNotification({
+            signal: current,
+            stake: stakeRef.current,
+            timeZone: activeTimeZoneRef.current,
+          });
+          return;
         }
-        setApiExecutionLog(data?.message || 'Live server rejected trade placement.');
-        return false;
-      } catch {
-        setApiExecutionLog('Internet Error — Unable to place trade on live server.');
-        return false;
+        handleGenerateSignalRef.current();
+      } else if (msgType === 'TAEMRY_OPEN_TERMINAL') {
+        setActiveTab('dashboard');
       }
-    },
-    [
-      ensureAutoSessionToken,
-      connectionReport.status,
-      pairs,
-      visibleActiveSignal,
-      selectedPairId,
-      autoScanState.currentPair,
-      baseStake,
-      stepIndex,
-    ]
-  );
-
-  const isBotShortcutAllowed = isVipUnlocked && appConfig.botShortcutEnabled;
-  const isBotOverlayVisible =
-    isBotShortcutAllowed &&
-    chromePermGranted &&
-    mobileDisplayPermGranted &&
-    isBotShortcutEnabled;
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', onSwMessage);
+    };
+  }, []);
 
   return (
     <div
@@ -1289,9 +1340,8 @@ export function App() {
           verifiedUid={verifiedUid}
           verifiedDeposit={verifiedDeposit}
           onOpenVerify={() => setIsVerifyModalOpen(true)}
-          isVipUnlocked={isBotShortcutAllowed}
-          isBotShortcutActive={isBotOverlayVisible}
-          onToggleBotShortcut={handleToggleBotShortcut}
+          isNotifSignalsActive={isNotifSignalsActive}
+          onToggleNotifSignals={() => void handleToggleNotifSignals()}
         />
 
         <MarketTicker
@@ -1355,6 +1405,10 @@ export function App() {
                       verifiedDeposit={verifiedDeposit}
                       requiresVipUnlock={requiresVipUnlock}
                       autoScanState={autoScanState}
+                      isNotifSignalsActive={isNotifSignalsActive}
+                      notifStatusNote={notifStatusNote}
+                      onToggleNotifSignals={() => void handleToggleNotifSignals()}
+                      onSendSignalNotification={() => void handleSendSignalNotification()}
                       onOpenVerify={() => setIsVerifyModalOpen(true)}
                       onGenerateSignal={handleGenerateSignal}
                     />
@@ -1414,6 +1468,10 @@ export function App() {
                   onChangeTimezone={handleChangeTimezone}
                   onOpenVerify={() => setIsVerifyModalOpen(true)}
                   onLogout={handleLogout}
+                  isNotifSignalsActive={isNotifSignalsActive}
+                  notifPermissionState={notifPermissionState}
+                  onToggleNotifSignals={() => void handleToggleNotifSignals()}
+                  onSendSignalNotification={() => void handleSendSignalNotification()}
                 />
               )}
             </>
@@ -1432,39 +1490,6 @@ export function App() {
         defaultBroker={effectiveBroker}
         onUidVerified={handleUidVerified}
       />
-
-      {isBotShortcutAllowed && (
-        <TaemryBotPermissionModal
-          isOpen={isBotPermModalOpen}
-          onClose={() => setIsBotPermModalOpen(false)}
-          chromeGranted={chromePermGranted}
-          mobileDisplayGranted={mobileDisplayPermGranted}
-          onGrantChrome={() => setChromePermGranted(true)}
-          onGrantMobileDisplay={() => setMobileDisplayPermGranted(true)}
-          onActivateShortcut={() => {
-            setIsBotShortcutEnabled(true);
-            setIsBotPermModalOpen(false);
-          }}
-        />
-      )}
-
-      {isBotOverlayVisible && (
-        <TaemryBotFloatingOverlay
-          pairs={pairs}
-          selectedPairId={selectedPairId}
-          onChangePair={setSelectedPairId}
-          timeframes={timeframes}
-          selectedTimeframe={selectedTimeframe}
-          onChangeTimeframe={setSelectedTimeframe}
-          timeZone={activeTimeZone}
-          isScanning={isScanning}
-          activeSignal={visibleActiveSignal}
-          onStartBot={handleGenerateSignal}
-          onPlaceTrade={handlePlaceMiniTrade}
-          placedSignalKey={placedSignalKey}
-          autoScanPair={autoScanState.currentPair}
-        />
-      )}
       </div>
       )}
     </div>

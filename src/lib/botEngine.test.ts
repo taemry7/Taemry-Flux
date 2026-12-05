@@ -26,6 +26,11 @@ import {
 import { hashPassword, verifyPassword, isValidEmail, verifyBrokerUid } from './authRules';
 import { analyzeBrokerCandles, type CandleBar } from './marketAnalysis';
 import { formatTimeInTimezone, getUtcOffsetLabel, isValidTimeZone } from './timezone';
+import {
+  buildTradeStatementCsv,
+  buildTradeStatementHtml,
+  groupSignalsByDate,
+} from './tradeStatement';
 
 test('password hashing uses salted scrypt and validates accurately', () => {
   const hash = hashPassword('vipPass99');
@@ -830,4 +835,93 @@ test('Auto Scan rotates 5 distinct pairs over 8 minutes and varies confidence be
     prev = next;
   }
 });
+
+test('Daily trade records group trades by date with wins/losses/PnL and export CSV/HTML statements', () => {
+  const poPairs = getPairsForBroker('pocket_option');
+  const poTfs = getTimeframesForBroker('pocket_option');
+
+  const day1Sig1 = {
+    ...generateTradingSignal({
+      pair: poPairs[0],
+      broker: 'pocket_option',
+      timeframe: poTfs[0],
+      now: new Date('2026-12-03T10:15:00Z'),
+    }),
+    id: 'sig-d1-1',
+    createdAt: '2026-12-03T10:15:00.000Z',
+    entryTime: '2026-12-03T10:15:00.000Z',
+    outcome: 'WIN' as const,
+    stakeUsed: 10,
+    stepMultiplier: 1,
+    pnlDelta: 9.2,
+  };
+
+  const day1Sig2 = {
+    ...generateTradingSignal({
+      pair: poPairs[1],
+      broker: 'pocket_option',
+      timeframe: poTfs[0],
+      now: new Date('2026-12-03T14:20:00Z'),
+    }),
+    id: 'sig-d1-2',
+    createdAt: '2026-12-03T14:20:00.000Z',
+    entryTime: '2026-12-03T14:20:00.000Z',
+    outcome: 'LOSS' as const,
+    stakeUsed: 10,
+    stepMultiplier: 1,
+    pnlDelta: -10,
+  };
+
+  const day2Sig1 = {
+    ...generateTradingSignal({
+      pair: poPairs[0],
+      broker: 'pocket_option',
+      timeframe: poTfs[0],
+      now: new Date('2026-12-04T09:05:00Z'),
+    }),
+    id: 'sig-d2-1',
+    createdAt: '2026-12-04T09:05:00.000Z',
+    entryTime: '2026-12-04T09:05:00.000Z',
+    outcome: 'WIN' as const,
+    stakeUsed: 20,
+    stepMultiplier: 2,
+    pnlDelta: 18.4,
+  };
+
+  const records = groupSignalsByDate(
+    [day1Sig1, day1Sig2, day2Sig1],
+    'UTC',
+    new Date('2026-12-04T12:00:00Z')
+  );
+  assert.equal(records.length, 2);
+  assert.equal(records[0].dateKey, '2026-12-04');
+  assert.equal(records[0].dayBadge, 'Today');
+  assert.equal(records[0].totalTrades, 1);
+  assert.equal(records[0].wins, 1);
+  assert.equal(records[0].losses, 0);
+  assert.equal(records[0].netPnl, 18.4);
+
+  assert.equal(records[1].dateKey, '2026-12-03');
+  assert.equal(records[1].dayBadge, 'Yesterday');
+  assert.equal(records[1].totalTrades, 2);
+  assert.equal(records[1].wins, 1);
+  assert.equal(records[1].losses, 1);
+  assert.equal(records[1].netPnl, -0.8);
+
+  const day1Csv = buildTradeStatementCsv([day1Sig1, day1Sig2, day2Sig1], {
+    dateKey: '2026-12-03',
+    timeZone: 'UTC',
+  });
+  assert.ok(day1Csv.includes('Total Trades,2,Wins,1,Losses,1'));
+  assert.ok(day1Csv.includes('2026-12-03'));
+  assert.equal(day1Csv.includes('2026-12-04'), false);
+
+  const fullHtml = buildTradeStatementHtml([day1Sig1, day1Sig2, day2Sig1], {
+    timeZone: 'UTC',
+  });
+  assert.ok(fullHtml.includes('TAEMRY FLUX — Trading Statement'));
+  assert.ok(fullHtml.includes('2026-12-04'));
+  assert.ok(fullHtml.includes('2026-12-03'));
+});
+
 
