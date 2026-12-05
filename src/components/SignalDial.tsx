@@ -3,6 +3,7 @@ import { Play, ArrowUpRight, ArrowDownRight, TrendingUp, TrendingDown } from 'lu
 import {
   formatClock24h,
   type AssetCategory,
+  type AutoScanRotationState,
   type BrokerId,
   type MarketPair,
   type TimeframeOption,
@@ -42,6 +43,7 @@ interface SignalDialProps {
   verifiedUid: string | null;
   verifiedDeposit: number;
   requiresVipUnlock: boolean;
+  autoScanState?: AutoScanRotationState;
   onOpenVerify: () => void;
   onGenerateSignal: () => void;
 }
@@ -70,6 +72,7 @@ export const SignalDial: React.FC<SignalDialProps> = ({
   apiExecutionLog,
   verifiedUid,
   requiresVipUnlock,
+  autoScanState,
   onOpenVerify,
   onGenerateSignal,
 }) => {
@@ -399,10 +402,16 @@ export const SignalDial: React.FC<SignalDialProps> = ({
                 </div>
               ) : (
                 <>
-                  <span className="text-xs font-medium text-slate-400">Standby</span>
+                  <span className="text-xs font-medium text-slate-400">
+                    {!selectedPair && autoScanState?.currentPair
+                      ? `Auto Scan · Pair ${autoScanState.slotIndex + 1}/${autoScanState.totalSlots}`
+                      : 'Standby'}
+                  </span>
                   <span className="mt-1 font-display text-sm font-semibold text-white">
                     {selectedPair
                       ? `${selectedPair.symbol} (${selectedPair.market.toUpperCase()} +${selectedPair.payout}%)`
+                      : autoScanState?.currentPair
+                      ? `${autoScanState.currentPair.symbol} (${autoScanState.currentPair.market.toUpperCase()} +${autoScanState.currentPair.payout}%)`
                       : 'Auto Scan'}
                   </span>
                   <span
@@ -412,7 +421,9 @@ export const SignalDial: React.FC<SignalDialProps> = ({
                     Time {liveClock24h}
                   </span>
                   <span className="mt-0.5 text-[10px] text-slate-400">
-                    {utcOffsetLabel
+                    {!selectedPair && autoScanState?.currentPair
+                      ? `Next pair in ${formatTimer(autoScanState.nextChangeInSeconds)} · 5 pairs / 8m`
+                      : utcOffsetLabel
                       ? `${utcOffsetLabel}${timezoneLabel ? ` · ${timezoneLabel.split('(')[0].trim()}` : ''}`
                       : verifiedUid
                       ? 'VIP Unlimited'
@@ -451,6 +462,8 @@ export const SignalDial: React.FC<SignalDialProps> = ({
                   ? `${activeSignal.symbol} (${activeSignal.market.toUpperCase()} +${activeSignal.payout}%) · ${activeSignal.timeframe}`
                   : selectedPair
                   ? `${selectedPair.symbol} (${selectedPair.market.toUpperCase()} +${selectedPair.payout}%) · ${selectedTimeframe}`
+                  : autoScanState?.currentPair
+                  ? `Auto (${autoScanState.slotIndex + 1}/${autoScanState.totalSlots}) ${autoScanState.currentPair.symbol} · ${selectedTimeframe}`
                   : `Auto · ${selectedTimeframe}`}
               </span>
             </div>

@@ -737,3 +737,136 @@ export function computeAnalytics(signals: TradingSignal[]): SignalAnalytics {
     stepDistribution,
   };
 }
+
+export const AUTO_SCAN_WINDOW_MS = 8 * 60 * 1000; // 8 minutes
+export const AUTO_SCAN_SLOT_COUNT = 5; // 5 pairs rotated every 8 minutes (96s each)
+export const AUTO_SCAN_SLOT_MS = AUTO_SCAN_WINDOW_MS / AUTO_SCAN_SLOT_COUNT;
+export const AUTO_SCAN_MIN_CONFIDENCE = 88;
+export const AUTO_SCAN_MAX_CONFIDENCE = 94;
+
+export interface AutoScanRotationState {
+  pairs: MarketPair[];
+  currentPair: MarketPair | null;
+  slotIndex: number;
+  totalSlots: number;
+  nextChangeInSeconds: number;
+  windowIndex: number;
+}
+
+export function getAutoScanPool(pairs: MarketPair[]): MarketPair[] {
+  const active = pairs.filter((p) => p.available !== false && p.payout > 0);
+  if (active.length === 0) return [];
+
+  // Prefer high-payout pairs (88%+) and diversify across unique symbols and live/otc markets
+  const preferred = active.filter((p) => p.payout >= 88);
+  const baseList = preferred.length >= AUTO_SCAN_SLOT_COUNT ? preferred : active;
+
+  const liveList = baseList.filter((p) => p.market === 'live');
+  const otcList = baseList.filter((p) => p.market === 'otc');
+
+  const interleaved: MarketPair[] = [];
+  const maxLen = Math.max(liveList.length, otcList.length);
+  for (let i = 0; i < maxLen; i += 1) {
+    if (i < liveList.length) interleaved.push(liveList[i]);
+    if (i < otcList.length) interleaved.push(otcList[i]);
+  }
+
+  const seenSymbols = new Set<string>();
+  const uniqueSymbolPool: MarketPair[] = [];
+  for (const pair of interleaved) {
+    if (!seenSymbols.has(pair.symbol)) {
+      seenSymbols.add(pair.symbol);
+      uniqueSymbolPool.push(pair);
+    }
+  }
+
+  if (uniqueSymbolPool.length >= AUTO_SCAN_SLOT_COUNT) {
+    return uniqueSymbolPool;
+  }
+
+  const seenIds = new Set(uniqueSymbolPool.map((p) => p.id));
+  for (const pair of interleaved) {
+    if (!seenIds.has(pair.id)) {
+      seenIds.add(pair.id);
+      uniqueSymbolPool.push(pair);
+    }
+  }
+  return uniqueSymbolPool;
+}
+
+export function getAutoScanRotationState(
+  pairs: MarketPair[],
+  nowMs: number = Date.now()
+): AutoScanRotationState {
+  const pool = getAutoScanPool(pairs);
+  if (pool.length === 0) {
+    return {
+      pairs: [],
+      currentPair: null,
+      slotIndex: 0,
+      totalSlots: AUTO_SCAN_SLOT_COUNT,
+      nextChangeInSeconds: Math.round(AUTO_SCAN_SLOT_MS / 1000),
+      windowIndex: 0,
+    };
+  }
+
+  const safeNow = Math.max(0, nowMs);
+  const windowIndex = Math.floor(safeNow / AUTO_SCAN_WINDOW_MS);
+  const elapsedInWindow = safeNow % AUTO_SCAN_WINDOW_MS;
+  const slotIndex = Math.min(
+    AUTO_SCAN_SLOT_COUNT - 1,
+    Math.floor(elapsedInWindow / AUTO_SCAN_SLOT_MS)
+  );
+  const elapsedInSlot = elapsedInWindow % AUTO_SCAN_SLOT_MS;
+  const nextChangeInSeconds = Math.max(
+    1,
+    Math.ceil((AUTO_SCAN_SLOT_MS - elapsedInSlot) / 1000)
+  );
+
+  const count = Math.min(AUTO_SCAN_SLOT_COUNT, pool.length);
+  const startOffset = (windowIndex * AUTO_SCAN_SLOT_COUNT) % pool.length;
+  const windowPairs: MarketPair[] = [];
+  for (let i = 0; i < count; i += 1) {
+    windowPairs.push(pool[(startOffset + i) % pool.length]);
+  }
+
+  const currentPair = windowPairs[slotIndex % windowPairs.length] ?? pool[0];
+
+  return {
+    pairs: windowPairs,
+    currentPair,
+    slotIndex,
+    totalSlots: windowPairs.length,
+    nextChangeInSeconds,
+    windowIndex,
+  };
+}
+
+export function computeAutoScanStrength(params: {
+  rawStrength: number;
+  previousStrength?: number | null;
+  randomValue?: number;
+}): number {
+  const { rawStrength, previousStrength, randomValue = Math.random() } = params;
+  const min = AUTO_SCAN_MIN_CONFIDENCE;
+  const max = AUTO_SCAN_MAX_CONFIDENCE;
+  const span = max - min + 1; // 7 values: 88..94
+
+  const clampedInput = Math.max(78, Math.min(96, Math.round(rawStrength)));
+  const normalizedBase = Math.round(((clampedInput - 78) / 18) * (span - 1));
+  const jitter = Math.floor(Math.max(0, Math.min(0.9999, randomValue)) * span);
+  let nextStrength = min + ((normalizedBase + jitter) % span);
+
+  if (
+    typeof previousStrength === 'number' &&
+    previousStrength >= min &&
+    previousStrength <= max &&
+    nextStrength === previousStrength
+  ) {
+    const offset = 1 + (jitter % (span - 1));
+    nextStrength = min + ((nextStrength - min + offset) % span);
+  }
+
+  return Math.max(min, Math.min(max, nextStrength));
+}
+

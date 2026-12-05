@@ -24,15 +24,18 @@ import {
 import {
   applyMartingaleOutcome,
   calculateStake,
+  computeAutoScanStrength,
   DEFAULT_PAYOUT_RATE,
   filterSignalsByVerifiedBroker,
   formatClock24h,
   generateTradingSignal,
+  getAutoScanRotationState,
   getAvailableBrokers,
   getEffectiveBroker,
   getPairsForBroker,
   getTimeframesForBroker,
   resolveSignalOutcome,
+  type AutoScanRotationState,
   type BrokerId,
   type MarketPair,
   type SignalDirection,
@@ -558,12 +561,17 @@ export function App() {
     : netPnl;
 
   const requiresVipUnlock = false;
+  const [autoScanNowMs, setAutoScanNowMs] = useState<number>(() => Date.now());
+  const autoScanState: AutoScanRotationState = getAutoScanRotationState(pairs, autoScanNowMs);
+  const lastAutoScanStrengthRef = useRef<number | null>(null);
 
-  // 24-hour live clock tick in active visitor country UTC timezone
+  // 24-hour live clock tick in active visitor country UTC timezone + 1s Auto Scan pair rotation sync
   useEffect(() => {
     const syncClock = () => {
-      const next = formatClock24h(new Date(), activeTimeZone);
+      const now = new Date();
+      const next = formatClock24h(now, activeTimeZone);
       setLiveClock24h((prev) => (prev === next ? prev : next));
+      setAutoScanNowMs(now.getTime());
     };
     syncClock();
     const clockTimer = window.setInterval(syncClock, 250);
@@ -861,41 +869,21 @@ export function App() {
 
     window.setTimeout(async () => {
       const tradeTime = new Date();
-      let chosenPair: MarketPair = explicitPair ?? activePairs[0];
+      const isAutoScan = !explicitPair;
+      const autoRotation = getAutoScanRotationState(activePairs, tradeTime.getTime());
+      let chosenPair: MarketPair = explicitPair ?? autoRotation.currentPair ?? activePairs[0];
       let chosenCandles:
         | Array<{ time: number; open: number; high: number; low: number; close: number; volume?: number }>
         | undefined;
       let chosenSource: string | undefined;
 
       try {
-        if (explicitPair) {
-          const analyzed = await fetchCandleAnalysis(explicitPair);
-          if (analyzed) {
-            chosenPair = analyzed.pair;
-            chosenCandles = analyzed.candles;
-            chosenSource = analyzed.source;
-          }
-        } else {
-          // Auto Scan: evaluate top 3 active pairs (prefer live + high payout) for strongest SMC confluence
-          const candidates = [
-            ...activePairs.filter((p) => p.market === 'live').slice(0, 2),
-            ...activePairs.slice(0, 3),
-          ].filter((p, idx, arr) => arr.findIndex((x) => x.id === p.id) === idx).slice(0, 3);
-
-          const results = await Promise.allSettled(candidates.map((c) => fetchCandleAnalysis(c)));
-          let bestResult: Awaited<ReturnType<typeof fetchCandleAnalysis>> = null;
-          for (const res of results) {
-            if (res.status === 'fulfilled' && res.value) {
-              if (!bestResult || res.value.strength > bestResult.strength) {
-                bestResult = res.value;
-              }
-            }
-          }
-          if (bestResult) {
-            chosenPair = bestResult.pair;
-            chosenCandles = bestResult.candles;
-            chosenSource = bestResult.source;
-          }
+        const targetPair = explicitPair ?? autoRotation.currentPair ?? activePairs[0];
+        const analyzed = await fetchCandleAnalysis(targetPair);
+        if (analyzed) {
+          chosenPair = analyzed.pair;
+          chosenCandles = analyzed.candles;
+          chosenSource = analyzed.source;
         }
       } catch {
         // Fallback smoothly to local spot-anchored SMC analysis
@@ -907,15 +895,27 @@ export function App() {
           ? { ...chosenPair, basePrice: liveSpot }
           : chosenPair;
 
+      const generatedSignal = generateTradingSignal({
+        pair: livePair,
+        broker: effectiveBroker,
+        timeframe: tf,
+        candles: chosenCandles,
+        dataSource: chosenSource,
+        now: tradeTime,
+      });
+
+      let finalStrength = generatedSignal.strength;
+      if (isAutoScan) {
+        finalStrength = computeAutoScanStrength({
+          rawStrength: generatedSignal.strength,
+          previousStrength: lastAutoScanStrengthRef.current,
+        });
+        lastAutoScanStrengthRef.current = finalStrength;
+      }
+
       const nextSignal: TradingSignal = {
-        ...generateTradingSignal({
-          pair: livePair,
-          broker: effectiveBroker,
-          timeframe: tf,
-          candles: chosenCandles,
-          dataSource: chosenSource,
-          now: tradeTime,
-        }),
+        ...generatedSignal,
+        strength: finalStrength,
         isFreeTrial: false,
       };
       const isSecondsTf = nextSignal.durationSeconds < 60;
@@ -1195,6 +1195,7 @@ export function App() {
         (visibleActiveSignal &&
           activePairs.find((p) => p.id === visibleActiveSignal.pairId)) ??
         activePairs.find((p) => p.id === selectedPairId) ??
+        autoScanState.currentPair ??
         activePairs[0];
       const symbol = visibleActiveSignal?.symbol ?? targetPair?.symbol ?? 'EUR/USD';
       const currentStake = calculateStake(baseStake, stepIndex);
@@ -1248,6 +1249,7 @@ export function App() {
       pairs,
       visibleActiveSignal,
       selectedPairId,
+      autoScanState.currentPair,
       baseStake,
       stepIndex,
     ]
@@ -1352,6 +1354,7 @@ export function App() {
                       verifiedUid={verifiedUid}
                       verifiedDeposit={verifiedDeposit}
                       requiresVipUnlock={requiresVipUnlock}
+                      autoScanState={autoScanState}
                       onOpenVerify={() => setIsVerifyModalOpen(true)}
                       onGenerateSignal={handleGenerateSignal}
                     />
@@ -1459,6 +1462,7 @@ export function App() {
           onStartBot={handleGenerateSignal}
           onPlaceTrade={handlePlaceMiniTrade}
           placedSignalKey={placedSignalKey}
+          autoScanPair={autoScanState.currentPair}
         />
       )}
       </div>

@@ -18,6 +18,10 @@ import {
   resolveSignalOutcome,
   formatClock24h,
   FREE_SIGNAL_LIMIT,
+  AUTO_SCAN_WINDOW_MS,
+  AUTO_SCAN_SLOT_MS,
+  getAutoScanRotationState,
+  computeAutoScanStrength,
 } from './botEngine';
 import { hashPassword, verifyPassword, isValidEmail, verifyBrokerUid } from './authRules';
 import { analyzeBrokerCandles, type CandleBar } from './marketAnalysis';
@@ -787,3 +791,43 @@ test('SMC analyzer detects Support & Resistance, Order Block, FVG, and Candlesti
   assert.ok(bearAnalysis.bearScore > bearAnalysis.bullScore);
   assert.ok(bearAnalysis.strategies[3].detail?.includes('Bearish Engulfing'));
 });
+
+test('Auto Scan rotates 5 distinct pairs over 8 minutes and varies confidence between 88% and 94%', () => {
+  const poPairs = getPairsForBroker('pocket_option');
+  const qxPairs = getPairsForBroker('quotex');
+  const baseMs = 8 * 60 * 1000 * 100; // exact start of an 8-minute window
+
+  assert.equal(AUTO_SCAN_WINDOW_MS, 480000);
+  assert.equal(AUTO_SCAN_SLOT_MS, 96000);
+
+  const seenPoIds = new Set<string>();
+  const seenQxIds = new Set<string>();
+  for (let slot = 0; slot < 5; slot += 1) {
+    const t = baseMs + slot * AUTO_SCAN_SLOT_MS + 1000;
+    const poRot = getAutoScanRotationState(poPairs, t);
+    const qxRot = getAutoScanRotationState(qxPairs, t);
+    assert.equal(poRot.slotIndex, slot);
+    assert.equal(poRot.totalSlots, 5);
+    assert.ok(poRot.currentPair);
+    assert.ok(qxRot.currentPair);
+    seenPoIds.add(poRot.currentPair.id);
+    seenQxIds.add(qxRot.currentPair.id);
+  }
+  assert.equal(seenPoIds.size, 5);
+  assert.equal(seenQxIds.size, 5);
+
+  let prev: number | null = null;
+  for (let i = 0; i < 12; i += 1) {
+    const next = computeAutoScanStrength({
+      rawStrength: 80 + (i % 10),
+      previousStrength: prev,
+      randomValue: (i * 0.17) % 1,
+    });
+    assert.ok(next >= 88 && next <= 94, `Expected 88..94, got ${next}`);
+    if (prev !== null) {
+      assert.notEqual(next, prev);
+    }
+    prev = next;
+  }
+});
+

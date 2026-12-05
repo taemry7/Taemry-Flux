@@ -35,6 +35,7 @@ interface TaemryBotFloatingOverlayProps {
   onStartBot: () => void;
   onPlaceTrade: (direction: SignalDirection) => Promise<boolean>;
   placedSignalKey: string | null;
+  autoScanPair?: MarketPair | null;
 }
 
 export const TaemryBotFloatingOverlay: React.FC<TaemryBotFloatingOverlayProps> = ({
@@ -50,6 +51,7 @@ export const TaemryBotFloatingOverlay: React.FC<TaemryBotFloatingOverlayProps> =
   onStartBot,
   onPlaceTrade,
   placedSignalKey,
+  autoScanPair,
 }) => {
   const [isExpanded, setIsExpanded] = useState(false);
   const [manualDirection, setManualDirection] = useState<SignalDirection | null>(null);
@@ -71,12 +73,13 @@ export const TaemryBotFloatingOverlay: React.FC<TaemryBotFloatingOverlayProps> =
   const selectedPairObj = selectedPairId
     ? activePairs.find((p) => p.id === selectedPairId)
     : undefined;
+  const fallbackAutoPair = autoScanPair ?? activePairs[0];
   const activeAssetLabel = activeSignal
     ? `${activeSignal.symbol}${activeSignal.market === 'otc' ? ' OTC' : ''}`
     : selectedPairObj
     ? `${selectedPairObj.symbol}${selectedPairObj.market === 'otc' ? ' OTC' : ''}`
-    : activePairs[0]
-    ? `${activePairs[0].symbol}${activePairs[0].market === 'otc' ? ' OTC' : ''}`
+    : fallbackAutoPair
+    ? `${fallbackAutoPair.symbol}${fallbackAutoPair.market === 'otc' ? ' OTC' : ''}`
     : 'EUR/USD';
 
   const signalEntryClock = activeSignal
