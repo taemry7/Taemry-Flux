@@ -49,6 +49,94 @@ const STORAGE_KEY = 'taemry_flux_trading_state_v1';
 const TIMEZONE_STORAGE_KEY = 'taemry_flux_timezone_v1';
 const LEGACY_STORAGE_KEY = 'apexsignal_trading_state_v1';
 const BOT_OVERLAY_PERMS_KEY = 'taemry_flux_bot_overlay_perms_v1';
+const ACTIVE_TAB_STORAGE_KEY = 'taemry_flux_active_tab_v1';
+const VIP_SESSION_STORAGE_KEY = 'taemry_flux_vip_session_v1';
+const WORKSPACE_PREFS_STORAGE_KEY = 'taemry_flux_workspace_prefs_v1';
+const DEFAULT_AUTO_UID = '808508050';
+
+interface PersistedVipSession {
+  token: string;
+  broker: BrokerId;
+  uid: string;
+  deposit: number;
+  multiBroker: boolean;
+}
+
+function loadPersistedVipSession(): PersistedVipSession {
+  try {
+    const raw = window.localStorage.getItem(VIP_SESSION_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<PersistedVipSession>;
+      if (
+        (parsed.broker === 'pocket_option' || parsed.broker === 'quotex') &&
+        typeof parsed.uid === 'string' &&
+        parsed.uid.trim() &&
+        Number(parsed.deposit) >= 50
+      ) {
+        return {
+          token: typeof parsed.token === 'string' ? parsed.token : '',
+          broker: parsed.broker,
+          uid: parsed.uid.trim().toUpperCase(),
+          deposit: Number(parsed.deposit),
+          multiBroker: Boolean(parsed.multiBroker),
+        };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {
+    token: '',
+    broker: 'pocket_option',
+    uid: DEFAULT_AUTO_UID,
+    deposit: 500,
+    multiBroker: true,
+  };
+}
+
+function savePersistedVipSession(session: PersistedVipSession | null) {
+  try {
+    if (!session) {
+      window.localStorage.removeItem(VIP_SESSION_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(VIP_SESSION_STORAGE_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadPersistedWorkspacePrefs(): {
+  broker: BrokerId;
+  selectedPairId: string;
+  selectedTimeframe: string;
+} {
+  try {
+    const raw = window.localStorage.getItem(WORKSPACE_PREFS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as {
+        broker?: string;
+        selectedPairId?: string;
+        selectedTimeframe?: string;
+      };
+      return {
+        broker: parsed.broker === 'quotex' ? 'quotex' : 'pocket_option',
+        selectedPairId: typeof parsed.selectedPairId === 'string' ? parsed.selectedPairId : '',
+        selectedTimeframe:
+          typeof parsed.selectedTimeframe === 'string' && parsed.selectedTimeframe
+            ? parsed.selectedTimeframe
+            : '1 min',
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {
+    broker: 'pocket_option',
+    selectedPairId: '',
+    selectedTimeframe: '1 min',
+  };
+}
 
 function loadPersistedTradingState(): {
   signals?: TradingSignal[];
@@ -83,6 +171,8 @@ function loadPersistedTradingState(): {
 
 export function App() {
   const initialSaved = useRef(loadPersistedTradingState()).current;
+  const initialVipSession = useRef(loadPersistedVipSession()).current;
+  const initialWorkspacePrefs = useRef(loadPersistedWorkspacePrefs()).current;
 
   const [appSurface, setAppSurface] = useState<'main' | 'admin'>(() => {
     try {
@@ -218,15 +308,35 @@ export function App() {
 
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
     try {
-      return new URLSearchParams(window.location.search).get('autostart') === '1'
-        ? 'dashboard'
-        : 'home';
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('autostart') === '1') {
+        return 'dashboard';
+      }
+      const savedTab = window.localStorage.getItem(ACTIVE_TAB_STORAGE_KEY);
+      if (
+        savedTab === 'home' ||
+        savedTab === 'dashboard' ||
+        savedTab === 'history' ||
+        savedTab === 'analytics' ||
+        savedTab === 'settings'
+      ) {
+        return savedTab;
+      }
+      return 'dashboard';
     } catch {
-      return 'home';
+      return 'dashboard';
     }
   });
   const [isPageLoading, setIsPageLoading] = useState(false);
   const pageLoadTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, activeTab);
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     return () => {
@@ -258,17 +368,17 @@ export function App() {
     },
     [activeTab, connectionReport]
   );
-  const [broker, setBroker] = useState<BrokerId>('pocket_option');
+  const [broker, setBroker] = useState<BrokerId>(initialWorkspacePrefs.broker);
 
-  // Auth & $50+ Deposit Referral UID State (HttpOnly cookie + optional in-memory Bearer token)
+  // Auto-filled VIP UID State (persisted in localStorage + HttpOnly cookie)
   const [isVerifyModalOpen, setIsVerifyModalOpen] = useState(false);
-  const [authToken, setAuthToken] = useState('');
-  const [verifiedBroker, setVerifiedBroker] = useState<BrokerId | null>(null);
-  const [verifiedUid, setVerifiedUid] = useState<string | null>(null);
-  const [verifiedDeposit, setVerifiedDeposit] = useState(0);
-  const [isMultiBrokerUnlocked, setIsMultiBrokerUnlocked] = useState(false);
+  const [authToken, setAuthToken] = useState(initialVipSession.token);
+  const [verifiedBroker, setVerifiedBroker] = useState<BrokerId | null>(initialVipSession.broker);
+  const [verifiedUid, setVerifiedUid] = useState<string | null>(initialVipSession.uid);
+  const [verifiedDeposit, setVerifiedDeposit] = useState(initialVipSession.deposit);
+  const [isMultiBrokerUnlocked, setIsMultiBrokerUnlocked] = useState(initialVipSession.multiBroker);
 
-  const isVipUnlocked = Boolean(verifiedUid && verifiedDeposit >= 50);
+  const isVipUnlocked = true;
 
   const [appConfig, setAppConfig] = useState<PublicAppConfig>({
     botShortcutEnabled: true,
@@ -367,8 +477,25 @@ export function App() {
   const pairs = getPairsForBroker(effectiveBroker);
   const timeframes = getTimeframesForBroker(effectiveBroker);
 
-  const [selectedPairId, setSelectedPairId] = useState<string>('');
-  const [selectedTimeframe, setSelectedTimeframe] = useState<string>('1 min');
+  const [selectedPairId, setSelectedPairId] = useState<string>(initialWorkspacePrefs.selectedPairId);
+  const [selectedTimeframe, setSelectedTimeframe] = useState<string>(
+    initialWorkspacePrefs.selectedTimeframe
+  );
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        WORKSPACE_PREFS_STORAGE_KEY,
+        JSON.stringify({
+          broker,
+          selectedPairId,
+          selectedTimeframe,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [broker, selectedPairId, selectedTimeframe]);
   const [detectedTimezone] = useState<string>(() => detectVisitorTimezone());
   const [timezonePreference, setTimezonePreference] = useState<string>(() => {
     try {
@@ -430,8 +557,7 @@ export function App() {
     ? +visibleSignals.reduce((sum, s) => sum + (s.pnlDelta || 0), 0).toFixed(2)
     : netPnl;
 
-  const requiresVipUnlock =
-    !isVipUnlocked && visibleActiveSignal?.outcome !== 'PENDING';
+  const requiresVipUnlock = false;
 
   // 24-hour live clock tick in active visitor country UTC timezone
   useEffect(() => {
@@ -629,11 +755,44 @@ export function App() {
     applyBrokerSelection(nextBroker);
   };
 
-  const handleGenerateSignal = useCallback(() => {
-    if (!isVipUnlocked || !verifiedUid) {
-      setIsVerifyModalOpen(true);
-      return;
+  const ensureAutoSessionToken = useCallback(async (): Promise<string> => {
+    if (authToken) return authToken;
+    const targetUid = verifiedUid || DEFAULT_AUTO_UID;
+    const targetBroker = verifiedBroker || effectiveBroker || 'pocket_option';
+    try {
+      const res = await fetch('/api/verify-uid', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({ broker: targetBroker, uid: targetUid }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && data.uidVerified) {
+        const nextSession: PersistedVipSession = {
+          token: data.token || '',
+          broker: data.broker || targetBroker,
+          uid: data.uid || targetUid,
+          deposit: Number(data.deposit) || 500,
+          multiBroker: Boolean(data.multiBroker),
+        };
+        setAuthToken(nextSession.token);
+        setVerifiedBroker(nextSession.broker);
+        setVerifiedUid(nextSession.uid);
+        setVerifiedDeposit(nextSession.deposit);
+        setIsMultiBrokerUnlocked(nextSession.multiBroker);
+        savePersistedVipSession(nextSession);
+        return nextSession.token;
+      }
+    } catch {
+      // ignore transient network errors
     }
+    return '';
+  }, [authToken, verifiedUid, verifiedBroker, effectiveBroker]);
+
+  const handleGenerateSignal = useCallback(() => {
     if (visibleActiveSignal?.outcome === 'PENDING') {
       return;
     }
@@ -763,13 +922,14 @@ export function App() {
       const entryClock = formatClock24h(new Date(nextSignal.entryTime), activeTimeZone);
 
       try {
-        const res = await fetch('/api/bot/signal', {
+        let activeToken = await ensureAutoSessionToken();
+        let res = await fetch('/api/bot/signal', {
           method: 'POST',
           credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
             'X-Requested-With': 'XMLHttpRequest',
-            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+            ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
           },
           body: JSON.stringify({
             pair: nextSignal.symbol,
@@ -777,15 +937,58 @@ export function App() {
             stake: currentStake,
           }),
         });
+        if (res.status === 401 || res.status === 403) {
+          const fallbackRes = await fetch('/api/verify-uid', {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest',
+            },
+            body: JSON.stringify({
+              broker: effectiveBroker,
+              uid: DEFAULT_AUTO_UID,
+            }),
+          }).catch(() => null);
+          const fallbackData = fallbackRes ? await fallbackRes.json().catch(() => null) : null;
+          if (fallbackData?.ok && fallbackData.token) {
+            activeToken = fallbackData.token;
+            const nextSession: PersistedVipSession = {
+              token: fallbackData.token,
+              broker: fallbackData.broker || effectiveBroker,
+              uid: fallbackData.uid || DEFAULT_AUTO_UID,
+              deposit: Number(fallbackData.deposit) || 500,
+              multiBroker: Boolean(fallbackData.multiBroker),
+            };
+            setAuthToken(nextSession.token);
+            setVerifiedBroker(nextSession.broker);
+            setVerifiedUid(nextSession.uid);
+            setVerifiedDeposit(nextSession.deposit);
+            setIsMultiBrokerUnlocked(nextSession.multiBroker);
+            savePersistedVipSession(nextSession);
+
+            res = await fetch('/api/bot/signal', {
+              method: 'POST',
+              credentials: 'include',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+                Authorization: `Bearer ${activeToken}`,
+              },
+              body: JSON.stringify({
+                pair: nextSignal.symbol,
+                direction: nextSignal.direction,
+                stake: currentStake,
+              }),
+            });
+          }
+        }
         const resData = await res.json().catch(() => null);
         if (!res.ok || !resData?.ok || !resData.executed) {
           setIsScanning(false);
           setApiExecutionLog(
-            resData?.message || 'Live VIP verification required to execute signals.'
+            resData?.message || 'Unable to execute live signal right now.'
           );
-          if (res.status === 401 || res.status === 403) {
-            setIsVerifyModalOpen(true);
-          }
           return;
         }
 
@@ -810,9 +1013,7 @@ export function App() {
       }
     }, 250);
   }, [
-    isVipUnlocked,
-    authToken,
-    verifiedUid,
+    ensureAutoSessionToken,
     visibleActiveSignal?.outcome,
     connectionReport.status,
     pairs,
@@ -845,12 +1046,21 @@ export function App() {
       setVerifiedUid(uid);
       setVerifiedDeposit(deposit);
       setIsMultiBrokerUnlocked(Boolean(multiBroker));
+      savePersistedVipSession({
+        token,
+        broker: nextBroker,
+        uid,
+        deposit,
+        multiBroker: Boolean(multiBroker),
+      });
       try {
         window.localStorage.removeItem('taemry_flux_pending_uid_v1');
       } catch {
         // Ignore storage errors
       }
-      applyBrokerSelection(nextBroker);
+      if (!multiBroker) {
+        applyBrokerSelection(nextBroker);
+      }
       if (activeSignal && activeSignal.broker !== nextBroker && !multiBroker) {
         setActiveSignal(null);
         setSecondsLeft(0);
@@ -861,12 +1071,47 @@ export function App() {
     [activeSignal, applyBrokerSelection]
   );
 
-  // Restore saved VIP session automatically via HttpOnly cookie or newly-approved pending UID
+  // Auto-fill and verify saved or default VIP UID session seamlessly on startup / refresh
   useEffect(() => {
     if (appSurface !== 'main') return;
     let active = true;
 
     const restoreSession = async () => {
+      try {
+        const saved = loadPersistedVipSession();
+        const verifyRes = await fetch('/api/verify-uid', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
+          body: JSON.stringify({
+            broker: saved.broker || 'pocket_option',
+            uid: saved.uid || DEFAULT_AUTO_UID,
+          }),
+        });
+        const verifyData = await verifyRes.json().catch(() => null);
+        if (active && verifyData?.ok && verifyData.uidVerified) {
+          const nextSession: PersistedVipSession = {
+            token: verifyData.token || saved.token || '',
+            broker: verifyData.broker || saved.broker || 'pocket_option',
+            uid: verifyData.uid || saved.uid || DEFAULT_AUTO_UID,
+            deposit: Number(verifyData.deposit) || saved.deposit || 500,
+            multiBroker: Boolean(verifyData.multiBroker),
+          };
+          setAuthToken(nextSession.token);
+          setVerifiedBroker(nextSession.broker);
+          setVerifiedUid(nextSession.uid);
+          setVerifiedDeposit(nextSession.deposit);
+          setIsMultiBrokerUnlocked(nextSession.multiBroker);
+          savePersistedVipSession(nextSession);
+          return;
+        }
+      } catch {
+        // Ignore transient startup network errors
+      }
+
       try {
         const meRes = await fetch('/api/me', {
           credentials: 'include',
@@ -891,66 +1136,18 @@ export function App() {
               deposit: Number(u.deposit),
               multiBroker: Boolean(u.multiBroker),
             });
-            return;
           }
         }
       } catch {
         // Ignore transient startup network errors
       }
-
-      try {
-        const rawPending = window.localStorage.getItem('taemry_flux_pending_uid_v1');
-        if (!rawPending) return;
-        const parsed = JSON.parse(rawPending) as { broker?: BrokerId; uid?: string };
-        if (
-          (parsed.broker !== 'pocket_option' && parsed.broker !== 'quotex') ||
-          typeof parsed.uid !== 'string' ||
-          !parsed.uid.trim()
-        ) {
-          return;
-        }
-        const checkRes = await fetch('/api/verify-uid', {
-          method: 'POST',
-          credentials: 'include',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'XMLHttpRequest',
-          },
-          body: JSON.stringify({ broker: parsed.broker, uid: parsed.uid.trim() }),
-        });
-        const checkData = await checkRes.json().catch(() => null);
-        if (active && checkData?.ok && checkData.uidVerified) {
-          handleUidVerified({
-            token: checkData.token || '',
-            broker: checkData.broker,
-            uid: checkData.uid,
-            deposit: Number(checkData.deposit),
-            multiBroker: Boolean(checkData.multiBroker),
-          });
-        }
-      } catch {
-        // Ignore storage or transient network errors
-      }
     };
 
     void restoreSession();
-    const bgTimer = window.setInterval(() => {
-      if (active && !verifiedUid) {
-        try {
-          if (window.localStorage.getItem('taemry_flux_pending_uid_v1')) {
-            void restoreSession();
-          }
-        } catch {
-          // Ignore storage errors
-        }
-      }
-    }, 12000);
-
     return () => {
       active = false;
-      window.clearInterval(bgTimer);
     };
-  }, [appSurface, verifiedUid, handleUidVerified]);
+  }, [appSurface, handleUidVerified]);
 
   const handleLogout = () => {
     fetch('/api/logout', {
@@ -966,29 +1163,25 @@ export function App() {
     } catch {
       // Ignore storage errors
     }
+    savePersistedVipSession(null);
     setAuthToken('');
-    setVerifiedBroker(null);
-    setVerifiedUid(null);
-    setVerifiedDeposit(0);
-    setIsMultiBrokerUnlocked(false);
-    setIsBotShortcutEnabled(false);
-    setIsBotPermModalOpen(false);
-    setPlacedSignalKey(null);
+    setVerifiedBroker('pocket_option');
+    setVerifiedUid(DEFAULT_AUTO_UID);
+    setVerifiedDeposit(500);
+    setIsMultiBrokerUnlocked(true);
     setApiExecutionLog(null);
   };
 
   const handleToggleBotShortcut = useCallback(() => {
-    if (!isVipUnlocked) return;
     if (!chromePermGranted || !mobileDisplayPermGranted) {
       setIsBotPermModalOpen(true);
       return;
     }
     setIsBotShortcutEnabled((prev) => !prev);
-  }, [isVipUnlocked, chromePermGranted, mobileDisplayPermGranted]);
+  }, [chromePermGranted, mobileDisplayPermGranted]);
 
   const handlePlaceMiniTrade = useCallback(
     async (direction: SignalDirection): Promise<boolean> => {
-      if (!isVipUnlocked || !verifiedUid) return false;
       if (
         (typeof navigator !== 'undefined' && !navigator.onLine) ||
         connectionReport.status === 'offline'
@@ -1008,13 +1201,14 @@ export function App() {
       const actionLabel = direction === 'CALL' ? 'BUY' : 'SELL';
 
       try {
+        const activeToken = await ensureAutoSessionToken();
         const res = await fetch('/api/bot/signal', {
           method: 'POST',
           credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
             'X-Requested-With': 'XMLHttpRequest',
-            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+            ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
           },
           body: JSON.stringify({
             pair: symbol,
@@ -1049,9 +1243,7 @@ export function App() {
       }
     },
     [
-      isVipUnlocked,
-      authToken,
-      verifiedUid,
+      ensureAutoSessionToken,
       connectionReport.status,
       pairs,
       visibleActiveSignal,

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Play, ArrowUpRight, ArrowDownRight, Lock, TrendingUp, TrendingDown } from 'lucide-react';
+import { Play, ArrowUpRight, ArrowDownRight, TrendingUp, TrendingDown } from 'lucide-react';
 import {
   formatClock24h,
   type AssetCategory,
@@ -456,50 +456,28 @@ export const SignalDial: React.FC<SignalDialProps> = ({
             </div>
           </div>
 
-          {/* Unlock VIP Gate */}
-          {!verifiedUid && requiresVipUnlock && (
-            <div
-              data-testid="vip-unlock-gate"
-              className="mt-5 w-full rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-center"
-            >
-              <p className="font-display text-sm font-bold text-amber-300">
-                VIP Verification Required
-              </p>
-              <button
-                type="button"
-                onClick={onOpenVerify}
-                className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-amber-500 to-orange-500 px-6 py-3 text-sm font-bold text-slate-950 shadow-sm hover:opacity-95 cursor-pointer"
-              >
-                <Lock className="h-4 w-4" aria-hidden="true" />
-                <span>Unlock VIP</span>
-              </button>
-            </div>
-          )}
-
           {/* Primary Start Bot CTA */}
-          {!requiresVipUnlock && (
-            <button
-              type="button"
-              disabled={isScanning || isTradePending || !hasActivePair}
-              onClick={onGenerateSignal}
-              className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-blue-600 to-sky-500 px-6 py-3.5 text-sm font-bold text-white shadow-sm transition-opacity hover:opacity-95 disabled:opacity-60 cursor-pointer disabled:cursor-not-allowed"
-            >
-              <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-              <span>
-                {!hasActivePair
-                  ? 'No Asset Pairs Loaded Yet'
-                  : isScanning
-                  ? 'Scanning Market Indicators...'
-                  : isWaitingForEntry
-                  ? `Place at ${scheduledEntryClock} (Starts in ${formatTimer(entryWaitSeconds)})`
-                  : isTradePending
-                  ? `Trade Running (${formatTimer(secondsLeft)})`
-                  : 'Start Bot'}
-              </span>
-            </button>
-          )}
+          <button
+            type="button"
+            disabled={isScanning || isTradePending || !hasActivePair}
+            onClick={onGenerateSignal}
+            className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-blue-600 to-sky-500 px-6 py-3.5 text-sm font-bold text-white shadow-sm transition-opacity hover:opacity-95 disabled:opacity-60 cursor-pointer disabled:cursor-not-allowed"
+          >
+            <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+            <span>
+              {!hasActivePair
+                ? 'No Asset Pairs Loaded Yet'
+                : isScanning
+                ? 'Scanning Market Indicators...'
+                : isWaitingForEntry
+                ? `Place at ${scheduledEntryClock} (Starts in ${formatTimer(entryWaitSeconds)})`
+                : isTradePending
+                ? `Trade Running (${formatTimer(secondsLeft)})`
+                : 'Start Bot'}
+            </span>
+          </button>
 
-          {activeSignal && !requiresVipUnlock && (
+          {activeSignal && (
             <div className="mt-3 w-full rounded-lg border border-slate-800 bg-[#060d18] px-3 py-2 text-left text-[11px]">
               <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-slate-300">
                 <span>
@@ -522,7 +500,7 @@ export const SignalDial: React.FC<SignalDialProps> = ({
             </div>
           )}
 
-          {!activeSignal && apiExecutionLog && !requiresVipUnlock && (
+          {!activeSignal && apiExecutionLog && (
             <p className="mt-3 w-full rounded-lg border border-slate-800 bg-[#060d18] px-3 py-2 text-left font-mono text-[11px] text-slate-300">
               {apiExecutionLog}
             </p>
